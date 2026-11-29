@@ -49,8 +49,8 @@ android {
         applicationId = "io.github.ravenor907.handheldforge"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1200
-        versionName = "1.2"
+        versionCode = 1300
+        versionName = "1.3"
     }
 
     signingConfigs {

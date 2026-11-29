@@ -1,4 +1,4 @@
 """Handheld Forge: one-click boot drives for handheld gaming distros."""
 
-__version__ = "1.2"
+__version__ = "1.3"
 APP_NAME = "Handheld Forge"
