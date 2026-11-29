@@ -53,6 +53,8 @@ none (headless screenshots of the start and confirm screens were looked at).
 
 `docs/details.md`, replace the desktop "Format drive" bullet: "**Format drive.** Pick your drive and press **Format drive**. Under **Format as** choose **exFAT** (big files, most devices), **FAT32** (BIOS updates, older devices), **NTFS** (Windows PCs) or **ext4** (Linux PCs). With any of them you can press **Choose file** to put a file on it: one file, or every file in a zip. It is read back from the drive. A single file can be renamed first. FAT32 makes one partition of up to just under 32 GB (the rest is left unformatted); a BIOS flash button needs the exact name the board's manual gives, for example MSI.ROM or GIGABYTE.bin. FAT32 and NTFS ask for your password once and eject the drive. exFAT and ext4 use the system's tools with no password; after copying a file, eject the drive in the file manager before unplugging it."
 
+(After the review: exFAT and ext4 now eject too, so the last sentence becomes "Each format asks the system to eject the drive at the end; the page says when it's safe to unplug.")
+
 `docs/details.md` "Password" bullet: replace its last sentence with "Format drive as exFAT or ext4 uses the system's tools with no password (exFAT falls back to the app's own formatter, with one password, if they're missing); FAT32 and NTFS ask once."
 
 `docs/details.md` command line:
@@ -102,3 +104,13 @@ handheld-forge format --device /dev/sdb --fat32 --file bios.zip      # --fat32 i
      def test_a_file_that_does_not_fit_is_refused_before_asking(self):
          src = self.dir / "big.bin"
 ```
+
+## After the review (coordinator, 2026-11-29 10:52 to 10:56, 9d264c6)
+Reviewer: nothing high or medium; four low findings, all taken, plus the open choice and the wording:
+- exFAT and ext4 re-check the drive before anything changes (still listed, still a safe USB target, same size as on the confirm screen); the raw formats already re-check through `with_drive`.
+- ext4 goes on a GPT table (Linux partition type), so it has no 2 TB limit; only exFAT keeps it.
+- A file named `lost+found` is refused for ext4 before the erase.
+- Files must fit in 93% of the drive for ext4 (root's 5% and the tables) and 98% of (drive minus 1 MiB) for exFAT, so a file that can't fit is refused before the erase.
+- exFAT and ext4 eject at the end like FAT32 and NTFS (one behaviour; owner wants it simple).
+- `fat32.py`'s two zip messages say "pick the file", not "the BIOS file".
+Tests: new ones failed first (8 of 16 in FormatFsJobs), then all desktop tests 421 pass, ruff clean. `tests/integration_jobs.py` (real udisks on a loop device) now passes `recheck=False` to its first format too; not run here (it needs the CI job).
