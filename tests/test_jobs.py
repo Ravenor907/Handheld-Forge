@@ -210,16 +210,13 @@ class BiosDriveJob(Base):
         self.assertEqual(bytes(MB), self.dev.read_bytes()[:MB])
         self.assertEqual(0, os.stat(self.dev).st_blocks)
 
-    def test_cli_is_a_labs_tool(self):
+    def test_cli_format_fat32_needs_no_labs(self):
         src = self.dir / "b.rom"
         src.write_bytes(b"x" * 100)
         env = {"XDG_CONFIG_HOME": str(self.dir)}
-        args = ["bios", "--device", "/dev/sdz", str(src), "--name", "MSI.ROM", "--yes"]
+        args = ["format", "--device", "/dev/sdz", "--fat32", "--file", str(src), "--name", "MSI.ROM", "--yes"]
         with mock.patch.dict(os.environ, env), mock.patch.object(jobs, "bios_drive") as job, \
                 mock.patch.object(cli, "list_drives", return_value=[self.drive]):
-            self.assertEqual(1, cli.main(args))
-            job.assert_not_called()
-            settings.save(settings.Settings(labs=True))
             job.return_value = (["MSI.ROM"], True)
             self.assertEqual(0, cli.main(args))
         self.assertEqual((self.drive, src, "MSI.ROM"), job.call_args.args[:3])
