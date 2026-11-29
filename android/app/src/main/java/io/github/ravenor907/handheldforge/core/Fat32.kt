@@ -68,7 +68,7 @@ object Fat32 {
 
     // ---------------------------------------------------------------- names
 
-    private fun clean(name: String): String {
+    internal fun clean(name: String): String {
         val out = StringBuilder()
         var i = 0
         while (i < name.length) {
