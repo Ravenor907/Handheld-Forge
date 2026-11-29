@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 
 /** Steps of a job, in order. */
 enum class Stage { LOOKUP, DOWNLOAD, VERIFY, WRITE, CHECK }
@@ -84,9 +85,19 @@ class Downloader(
             return img
         }
         if (newest == null || newest <= img.build!!) return img
+        val moved = img.at(newest)
+        // The build is swapped into the whole address, so a pattern that captures part of the
+        // server's name could send the download somewhere else. The server must stay the same.
+        if (hostOf(moved.isoUrl) != hostOf(img.isoUrl) || moved.checksumUrl?.let(::hostOf) != img.checksumUrl?.let(::hostOf)) {
+            log("The build named on $page would change the download server; using the known build")
+            return img
+        }
         log("Newest build on $page: $newest")
-        return img.at(newest)
+        return moved
     }
+
+    /** The server an address points at; a different marker for every address that names none. */
+    private fun hostOf(url: String): Any = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: Any()
 
     private fun resolveMeta(distro: Distro, log: LogFn): Pair<ImageSource, Pair<Long, String>> {
         if (!distro.enabled) throw DownloadException("${distro.name} is not available yet")

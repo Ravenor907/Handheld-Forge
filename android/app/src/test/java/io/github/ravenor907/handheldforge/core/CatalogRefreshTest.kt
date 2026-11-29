@@ -142,6 +142,9 @@ class CatalogRefreshTest {
         assertFallsBack("cachyos-handheld", renamed.edit(sum, "null"))
         assertFallsBack("steamos", renamed.edit("steamdeck-images.steamos.cloud", "evil.example"))
         assertFallsBack("steamos", renamed.edit("steamdeck-images.steamos.cloud", "steamdeck-images.steamos.cloud@evil.example"))
+        // The page read for the newest build and the signature file count as addresses too.
+        assertFallsBack("cachyos-handheld", renamed.edit("https://cachyos.org/download/", "https://evil.example/download/"))
+        assertFallsBack("bazzite-deck", renamed.edit("https://download.bazzite.gg/bazzite-deck-stable-live-amd64.iso.sig", "https://evil.example/x.sig"))
         assertFallsBack("bazzite-deck", renamed.edit("keys/bazzite-cosign.pub", "keys/../distros.json"))
         assertFallsBack("steamos", renamed.edit("\"public_key\": null", "\"public_key\": \"keys/missing.pub\""))
     }

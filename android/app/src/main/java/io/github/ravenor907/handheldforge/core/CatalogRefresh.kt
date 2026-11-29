@@ -145,10 +145,14 @@ class CatalogRefresh(
             if (d.images.withIndex().any { (i, img) -> !img.requireSignature && old.images.getOrNull(i)?.requireSignature != false }) return null
         }
         if (d.images.zip(old.images).any { (new, was) -> new.checksumUrl == null && was.checksumUrl != null }) return null
-        val hosts = old.images.flatMap { listOfNotNull(it.isoUrl, it.checksumUrl, it.latestPage) }.map(::host).toSet()
-        if (d.images.flatMap { listOfNotNull(it.isoUrl, it.checksumUrl) }.any { host(it) !in hosts }) return null
+        val hosts = old.addresses().map(::host).toSet()
+        if (d.addresses().any { host(it) !in hosts }) return null
         return d
     }
+
+    /** Every address an entry can send the app to. */
+    private fun Distro.addresses(): List<String> =
+        images.flatMap { listOfNotNull(it.isoUrl, it.checksumUrl, it.signatureUrl, it.latestPage) }
 
     private fun host(url: String): String = URI(url).host!!.lowercase()
 

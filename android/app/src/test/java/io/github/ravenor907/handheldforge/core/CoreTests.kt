@@ -242,6 +242,22 @@ class DownloaderTest {
     }
 
     @Test
+    fun newestBuildNeverChangesTheServer() {
+        // A pattern whose group captures the server's name: the page must not be able to move the download.
+        val old = "https://dl/h/260628/os-260628.iso"
+        val img = ImageSource("Handheld", old, "$old.sha256", null, false, "https://dl/download", "https://([a-z.]+)/h/")
+        assertEquals("dl", img.build)
+        files["/download"] = "https://evil.example/h/".toByteArray()
+        val logs = ArrayList<String>()
+        assertEquals(img, dl.newestBuild(img) { logs.add(it) })
+        assertTrue(logs.single().contains("would change the download server"))
+        // The same when only the checksum's address would move.
+        val sum = ImageSource("Handheld", "https://dl/h/os.iso?m=sums", "https://sums/h/os.iso.sha256", null, false, "https://dl/download", "m=([a-z.]+)")
+        files["/download"] = "m=sumt".toByteArray()
+        assertEquals(sum, dl.newestBuild(sum) {})
+    }
+
+    @Test
     fun newestBuildFromThePublishersPage() {
         // CachyOS names each build by date: the download page's newest link wins, and the catalog's
         // own build is used when the page is unreadable or names a build that isn't uploaded yet.
