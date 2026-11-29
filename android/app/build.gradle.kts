@@ -87,6 +87,10 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+
+    // The whole suite shares one test process; Gradle's default 512 MB ran out during
+    // ParallelBzip2Test (its own memory gate is 256 MB) when earlier tests left garbage behind.
+    testOptions.unitTests.all { it.maxHeapSize = "2g" }
 }
 
 androidComponents {
