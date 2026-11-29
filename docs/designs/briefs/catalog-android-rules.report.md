@@ -35,3 +35,9 @@ none
 
 ## Commit(s)
 bc936744626e1f13f78693dc0ef4eec1ff9c29f9
+
+## After the builder (coordinator, 06:32 to 06:39)
+- The older test: changed as the builder proposed (the 2,000 character address now ends in the short file name `iso`).
+- Added with failing tests first (041b0e8 after the rebase): the file-name rule moved into the image store (`ImageStore.mayHold`) and widened: not the store's own names (`images.txt`, `ventoy`, without case), not its endings (`.verified`, `.part`, `.part.expected`, `.tmp`). The newest-build lookup holds the swapped file name to the same rule, so a pattern that captures the end of the name can't turn `os-1.iso` into `os-2.iso.verified`. The builder's edge test for a 200 character build now uses 193 (file name of exactly 200) and checks that 194 is refused.
+- Desktop, same branch (d638da0): a fetched file can't be named `ventoy`.
+- Verifier on d638da0, 06:38 to 06:39: PASS (phone: CatalogRefreshTest 23, CatalogTest 8, DownloaderTest 12, VerifyTest 4, none failed; desktop: 64 passed; ruff clean; every check has a test; only the seven expected files changed).
