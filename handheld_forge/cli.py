@@ -274,7 +274,8 @@ def cmd_bios(a: argparse.Namespace) -> int:
     jobs.bios_files(drive, path, a.name)  # refuse before asking to erase
     if not _erase_ok(a, drive, "to make a BIOS update drive."):
         return 1
-    names = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
+    with SleepBlocker():
+        names, _ejected = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
     print(f"\nReady. On the drive: {', '.join(names)}")
     print("A BIOS flash button needs the exact name the board's manual gives (e.g. MSI.ROM).")
     return 0

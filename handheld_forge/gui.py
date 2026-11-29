@@ -1182,6 +1182,7 @@ class MainWindow(QMainWindow):
         inner.addSpacing(16)
         self.result_title = label("", "title")
         self.result_text = label("", "hint")
+        self.result_text.setTextFormat(Qt.PlainText)  # file names go in it
         self.result_lines = label("")  # a test report or the images added
         self.result_lines.setStyleSheet("font-size: 15px;")
         self.result_after = label("", "hint")
@@ -1303,6 +1304,7 @@ class MainWindow(QMainWindow):
         self.bios_btn = quiet_button("Choose file")
         self.bios_btn.clicked.connect(self._labs_bios)
         self.bios_card = Card("BIOS update drive", "", self.bios_btn)
+        self.bios_card.note.setTextFormat(Qt.PlainText)  # a refused file's name goes in it
         b.addWidget(self.test_card)
         b.addWidget(self.check_card)
         b.addWidget(self.bios_card)
@@ -1719,8 +1721,10 @@ class MainWindow(QMainWindow):
                 self.result_after.setVisible(True)
             elif job == BIOS:
                 self.result_title.setText("The BIOS drive is ready")
-                self.result_text.setText(f"{drive.model} now holds {', '.join(result or [])}. "
-                                         "It's safe to unplug.")
+                names, ejected = result
+                unplug = ("It's safe to unplug." if ejected
+                          else "Eject it in the file manager before you unplug it.")
+                self.result_text.setText(f"{drive.model} now holds {', '.join(names)}. {unplug}")
                 self.result_after.setText("A BIOS flash button needs the exact name the board's manual "
                                           "gives (for example MSI.ROM or GIGABYTE.bin).")
                 self.result_after.setVisible(True)

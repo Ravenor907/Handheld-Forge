@@ -334,9 +334,14 @@ class GuiParityTests(unittest.TestCase):
         self.assertIs(w.stack.currentWidget(), w.labs_page)
         self.assertIn("damaged", w.bios_card.note.text())
 
-        self.finish(w, "bios", result=["MSI.ROM"])
+        self.finish(w, "bios", result=(["MSI.ROM"], False))
+        self.assertIn("Eject it", w.result_text.text())
+        self.assertNotIn("safe to unplug", w.result_text.text())
+        self.finish(w, "bios", result=(["MSI.ROM", "<b>x</b>.txt"], True))
         self.assertEqual("The BIOS drive is ready", w.result_title.text())
-        self.assertIn("MSI.ROM", w.result_text.text())
+        self.assertIn("MSI.ROM, <b>x</b>.txt. It's safe to unplug.", w.result_text.text())
+        for shown in (w.result_text, w.bios_card.note):  # file names are never read as markup
+            self.assertEqual(gui.Qt.PlainText, shown.textFormat())
         self.assertIn("GIGABYTE.bin", w.result_after.text())
         self.assertIn("manual", w.result_after.text())
         self.assertEqual("Done", w.result_btn.text())

@@ -165,11 +165,22 @@ class BiosDriveJob(Base):
         src = self.dir / "E7D25AMS.1A0"
         src.write_bytes(data)
         stages = []
-        names = self.make(src, "MSI.ROM", stage=lambda s, d, t: stages.append(s))
+        names, ejected = self.make(src, "MSI.ROM", stage=lambda s, d, t: stages.append(s))
         self.assertEqual(["MSI.ROM"], names)
+        self.assertTrue(ejected)
         self.assertEqual({"MSI.ROM": data}, self.read())
         self.assertTrue({"write", "check", "done"} <= set(stages))
         self.assertIn(("poweroff", "/drive"), self.ud.calls)  # safe to unplug
+
+    def test_a_failed_eject_is_reported(self):
+        src = self.dir / "bios.rom"
+        src.write_bytes(b"x" * 5000)
+        logs = []
+        with mock.patch.object(FakeUD, "power_off", side_effect=UDisksError("busy")):
+            names, ejected = self.make(src, log=logs.append)
+        self.assertEqual((["bios.rom"], False), (names, ejected))
+        self.assertTrue(any("Could not eject" in m for m in logs))
+        self.assertEqual({"bios.rom": b"x" * 5000}, self.read())
 
     def test_zip(self):
         a, b = disk_like(2 * MB, 1), disk_like(5000, 2)
@@ -177,7 +188,7 @@ class BiosDriveJob(Base):
         with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("board/GIGABYTE.bin", a)
             z.writestr("board/Readme.txt", b)
-        self.assertEqual(["GIGABYTE.bin", "Readme.txt"], self.make(src))
+        self.assertEqual((["GIGABYTE.bin", "Readme.txt"], True), self.make(src))
         self.assertEqual({"GIGABYTE.bin": a, "Readme.txt": b}, self.read())
 
     def test_cancel_leaves_no_thread(self):
@@ -209,7 +220,7 @@ class BiosDriveJob(Base):
             self.assertEqual(1, cli.main(args))
             job.assert_not_called()
             settings.save(settings.Settings(labs=True))
-            job.return_value = ["MSI.ROM"]
+            job.return_value = (["MSI.ROM"], True)
             self.assertEqual(0, cli.main(args))
         self.assertEqual((self.drive, src, "MSI.ROM"), job.call_args.args[:3])
 

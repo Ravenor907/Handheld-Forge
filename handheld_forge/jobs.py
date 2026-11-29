@@ -633,7 +633,8 @@ def unmount_all(drive: Drive, udisks: UDisks | None = None) -> None:
             pass
 
 
-def eject(drive: Drive, log: LogFn = print, udisks: UDisks | None = None) -> None:
+def eject(drive: Drive, log: LogFn = print, udisks: UDisks | None = None) -> bool:
+    """True when the drive was switched off, so it's safe to unplug."""
     ud = udisks or UDisks()
     unmount_all(drive, ud)
     try:
@@ -641,8 +642,10 @@ def eject(drive: Drive, log: LogFn = print, udisks: UDisks | None = None) -> Non
         if obj:
             ud.power_off(obj)
             log("Drive ejected")
+            return True
     except UDisksError as e:
         log(f"Could not eject automatically ({e}). Eject it from the file manager.")
+    return False
 
 
 # ------------------------------------------------------------------ Labs tools
@@ -728,9 +731,10 @@ def bios_drive(
     udisks: UDisks | None = None,
     verify: bool = True,
     **open_kw,
-) -> list[str]:
+) -> tuple[list[str], bool]:
     """Labs: one FAT32 partition under 32 GB holding a BIOS file (under `name`) or everything in
-    the maker's zip, read back and ejected. Returns the names on the drive."""
+    the maker's zip, read back and ejected. Returns the names on the drive, and whether the eject
+    worked (only then is it safe to unplug)."""
     log_drive(drive, log)
     files, sources = bios_files(drive, path, name)
 
@@ -744,6 +748,8 @@ def bios_drive(
         finally:
             dev.close()
 
-    names = rawwrite.with_drive(drive, work, stage, log, cancel, udisks, **open_kw)
+    names = rawwrite.with_drive(drive, work, stage, log, cancel, udisks, eject=False, **open_kw)
+    stage("eject", 0, 0)
+    ejected = eject(drive, log, udisks)
     stage("done", 1, 1)
-    return names
+    return names, ejected
