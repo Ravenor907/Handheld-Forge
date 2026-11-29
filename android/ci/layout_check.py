@@ -49,9 +49,10 @@ def format_screen(demo, found, after_tap, dp, font):
     if demo == "confirm-format":
         if any(name not in found for name in FORMATS):
             problems.append("the Format drive screen is missing a format")
-        # As opened, exFAT is chosen.
-        if "Choose file" not in found:
-            problems.append('"Choose file" is not on the exFAT screen')
+        # As opened, exFAT is chosen. At a large font the file row sits just below the fold, so
+        # one scroll may come first: its dump follows the FAT32 one.
+        if not any("Choose file" in v for v in [found, *after_tap[1:]]):
+            problems.append('"Choose file" is not on the exFAT screen, even after one scroll')
         # The dump after tapping FAT32: no file is picked, so one can be chosen.
         views += after_tap
         if not after_tap or "Choose file" not in after_tap[0]:

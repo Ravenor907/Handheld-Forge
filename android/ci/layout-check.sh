@@ -49,8 +49,23 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
   # The Labs page is scrolled to its end a short step at a time, with a dump after each step.
   steps=()
   # On Format drive's screen, tap FAT32 and dump again: no file is picked yet.
+  # At a large font its file row starts below the fold: scroll once first, keep that dump.
   if [ "$demo" = confirm-format ]; then
-    at=$(python3 -I "$CHECK" --center /tmp/hf-ui.xml FAT32)
+    seen=/tmp/hf-ui.xml
+    scrolled=()
+    if ! grep -q 'text="Choose file"' /tmp/hf-ui.xml; then
+      adb -s "$S" shell input swipe $((${1%x*} / 2)) $((${1#*x} * 65 / 100)) $((${1%x*} / 2)) $((${1#*x} * 40 / 100)) 600
+      sleep 1
+      rm -f /tmp/hf-ui-s.xml
+      adb -s "$S" shell rm -f /sdcard/hf-ui.xml
+      adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
+      adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui-s.xml
+      if grep -q '</hierarchy>' /tmp/hf-ui-s.xml; then
+        seen=/tmp/hf-ui-s.xml
+        scrolled=(/tmp/hf-ui-s.xml)
+      fi
+    fi
+    at=$(python3 -I "$CHECK" --center "$seen" FAT32)
     if [ -n "$at" ]; then
       adb -s "$S" shell input tap $at
       sleep 1
@@ -59,7 +74,7 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
       adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
       adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui-1.xml
       if grep -q '</hierarchy>' /tmp/hf-ui-1.xml; then
-        steps+=(/tmp/hf-ui-1.xml)
+        steps+=(/tmp/hf-ui-1.xml "${scrolled[@]}")
       else
         echo "Layout check: FAILED, no screen dump arrived for $demo after tapping FAT32"
         fail=1
