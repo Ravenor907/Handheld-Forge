@@ -1,0 +1,14 @@
+{
+ "comment": "regions_sha256 is the SHA-256 of the bytes of every region plan() returns, joined in offset order. now is local time.",
+ "cases": [
+  {"name": "one BIOS file on an 8 GB drive", "drive_bytes": 8000000000, "sector": 512,
+   "files": [["MSI.ROM", 16777216]], "volume_id": 305419896, "disk_id": 2596069104,
+   "now": "2026-11-29T05:02:00", "regions_sha256": "ca4cfa6a9c372080dd281332f145584cb68459b2588b9e655f417f4308b57ae4"},
+  {"name": "two files on a 32 GB drive with 4096-byte sectors", "drive_bytes": 32000000000, "sector": 4096,
+   "files": [["GIGABYTE.bin", 33554432], ["README.TXT", 1234]], "volume_id": 3735928559, "disk_id": 19088743,
+   "now": "2027-01-02T23:59:59", "regions_sha256": "26d72956ec85126031d89d7524040ee06c28892727be3ace0b417d73676d4aab"},
+  {"name": "long names, alias clash, empty file and a duplicate on the smallest drive", "drive_bytes": 68157440, "sector": 512,
+   "files": [["ASUS PRIME B650-PLUS BIOS 3057 update.CAP", 100000], ["asus prime notes.txt", 0], ["Asus Prime B650-PLUS BIOS 3057 UPDATE.cap", 5], ["a:b?.rom", 513]],
+   "volume_id": 1, "disk_id": 4294967295, "now": "2026-12-31T12:30:31", "regions_sha256": "03abe65b6d1f1b6a0ed3df1e8959b365f2e54e0029020170a9f2afdd5a37cd78"}
+ ]
+}
