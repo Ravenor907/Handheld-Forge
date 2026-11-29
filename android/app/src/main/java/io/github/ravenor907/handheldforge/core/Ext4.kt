@@ -545,10 +545,10 @@ object Ext4 {
             log("Copying ${f.name}")
             val md = MessageDigest.getInstance("SHA-256")
             pieces(f, sources[f.source], buf, cancel) { at, n ->
-                md.update(buf, 0, n)
                 // Whole blocks: Linux expects the rest of a file's last block to be zero.
                 val padded = (n + BLOCK - 1) / BLOCK * BLOCK
                 buf.fill(0, n, padded)
+                md.update(buf, 0, padded) // the zeros are read back and compared too
                 spans(f, at, padded) { drive, from, count -> dev.write(drive / bs, count / bs, buf, from) }
                 sent(n)
             }
@@ -577,8 +577,9 @@ object Ext4 {
                 stop(cancel)
                 val n = minOf(buf.size.toLong(), f.size - at).toInt()
                 spoil(n)
-                spans(f, at, (n + BLOCK - 1) / BLOCK * BLOCK) { drive, from, count -> dev.read(drive / bs, count / bs, buf, from) }
-                md.update(buf, 0, n)
+                val padded = (n + BLOCK - 1) / BLOCK * BLOCK
+                spans(f, at, padded) { drive, from, count -> dev.read(drive / bs, count / bs, buf, from) }
+                md.update(buf, 0, padded)
                 sent(n)
             }
             if (!md.digest().contentEquals(digests[i])) throw WriteException(BAD_DRIVE)

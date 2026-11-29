@@ -323,7 +323,8 @@ class Ext4Test {
     private fun write(dev: BlockDevice, p: Ext4.Plan, sources: List<() -> InputStream>, verify: Boolean = true, cancel: () -> Boolean = { false }) =
         Ext4.write(dev, p, sources, { _, _, _ -> }, {}, cancel, verify)
 
-    private fun disk(bytes: Long, sector: Int = 512) = FileDisk(tmp.newFile(), bytes / sector, sector)
+    private fun disk(bytes: Long, sector: Int = 512) = disk(tmp.newFile(), bytes, sector)
+    private fun disk(file: File, bytes: Long, sector: Int) = FileDisk(file, bytes / sector, sector)
 
     /** A file's bytes as they lie on the drive. */
     private fun onDisk(dev: BlockDevice, f: Ext4.Placed): String {
@@ -424,26 +425,54 @@ class Ext4Test {
         }
     }
 
+    @Test
+    fun readBackCatchesNonZeroPadding() {
+        val files = listOf("a.bin" to 5000L)
+        val p = plan(64 * mib, files)
+        disk(64 * mib).use { real ->
+            // keeps the file's bytes, but not the zeros after them in its last block
+            val dirty = object : BlockDevice by real {
+                override fun write(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {
+                    val data = buf.copyOfRange(offset, offset + blocks * 512)
+                    if (lba == p.files[0].offset / 512) data[data.size - 1] = 1
+                    real.write(lba, blocks, data, 0)
+                }
+            }
+            val e = assertThrows(WriteException::class.java) { write(dirty, p, openers(files)) }
+            assertTrue(e.message!!.contains("didn't keep"))
+        }
+    }
+
+    @Test
+    fun groupChecksumIsTheOneDumpe2fsPrints() {
+        // The plan of the image "one-1g". The value is from: dumpe2fs <partition of one-1g.img> | grep '^Group 0:'
+        // (it adds "EXPECTED 0x...." when the stored checksum is wrong, and printed no such thing).
+        val p = plan(gb, listOf("firmware.bin" to 3 * mib + 77))
+        assertEquals(0x7177, u16(groups(p)[0].d, 30))
+    }
+
     // ---------------------------------------------------------------- images for android/ci/ext4-check.sh
 
     /**
      * With -Pext4.out=<folder> (off by default): drive images, each with a list of its files and
-     * their SHA-256, for e2fsck, dumpe2fs and debugfs to check.
+     * their SHA-256, for e2fsck, dumpe2fs and debugfs to check. <name>.sector holds the sector size
+     * when it isn't 512.
      */
     @Test
     fun imagesForTheRealTools() {
         val out = System.getProperty("ext4.out")
         assumeTrue(out != null)
         val dir = File(out!!).apply { mkdirs() }
-        fun image(name: String, drive: Long, files: List<Pair<String, Long>>, junk: Boolean = false) {
+        fun image(name: String, drive: Long, files: List<Pair<String, Long>>, junk: Boolean = false, sector: Int = 512) {
             val file = File(dir, "$name.img").apply { delete() }
-            FileDisk(file, drive / 512).use { dev ->
+            File(dir, "$name.sector").apply { delete() }.also { if (sector != 512) it.writeText("$sector\n") }
+            disk(file, drive, sector).use { dev ->
                 // Old data everywhere, to show nothing counts on a drive being empty.
                 if (junk) {
                     val old = ByteArray(mib.toInt()) { (it * 13 + 1).toByte() }
                     for (lba in 0 until dev.blockCount step 2048) dev.write(lba, minOf(2048, dev.blockCount - lba).toInt(), old)
                 }
-                val p = plan(drive, files)
+                val p = plan(drive, files, sector)
                 write(dev, p, openers(files))
                 File(dir, "$name.files").writeText(p.files.joinToString("") { "${sha(stream(it.size, it.source))}  ${it.name}\n" })
             }
@@ -454,5 +483,11 @@ class Ext4Test {
         image("many-1g", gb, many)
         image("big-4g", 4 * gb, listOf("big.iso" to 700_000_000L))
         image("junk-300m", 300 * mib, many, junk = true)
+        // A leading space is allowed in a name.
+        image("space-64m", 64 * mib, listOf(" leading space.bin" to 5000L, "  two.bin" to 7L))
+        image("sector4k-1g", gb, listOf("firmware.bin" to 3 * mib + 77), sector = 4096)
+        // Enough files that inodes are in use past group 0 (2048 to a group).
+        image("empties-4g", 4 * gb, (0 until 3000).map { "empty $it" to 0L })
+        image("empty-2t", tib2, emptyList()) // sparse: only the metadata takes room
     }
 }
