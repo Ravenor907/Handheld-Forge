@@ -8,6 +8,9 @@
 # downloads note showing, "Install Ventoy" was pushed off the screen; "Copy to drive" wrapped
 # and spilled out of its button; CachyOS's title sat lower than its neighbours'.
 # The Labs page (labs-tools) is checked as opened and at each step of scrolling to its end.
+# Regression scenario from the owner's S25, 2026-11-29: FAT32 was nowhere to be found from Format
+# drive. Its confirm screen is checked as opened (exFAT chosen, both formats offered), again after
+# tapping FAT32 (a file can be chosen), and with a file picked.
 #
 # Usage: android/ci/layout-check.sh <emulator serial> <app-debug.apk>
 set -u
@@ -26,12 +29,12 @@ echo "Screen $1, density $2, font $3"
 # demo:main button label
 for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create boot drive" "choose:Create boot drive" \
             "ventoy:Install Ventoy" "file:Write to drive" "import-one:Copy to drive" "import:Copy 2 to drive" \
-            "labs-tools:Choose file"; do
+            "labs-tools:Back" "confirm-format:Erase and format" "confirm-format-fat32:Erase and format"; do
   demo=${pair%%:*}
   label=${pair#*:}
   adb -s "$S" shell am force-stop $PKG
   adb -s "$S" shell am start -W -n $PKG/.MainActivity --es demo "$demo" >/dev/null
-  # The Labs page's BIOS button can start below the fold, so wait for the page itself.
+  # The Labs page's button shows before the page's content does, so wait for the content.
   want=$label
   [ "$demo" = labs-tools ] && want=Settings
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -45,6 +48,24 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
   font=$3
   # The Labs page is scrolled to its end a short step at a time, with a dump after each step.
   steps=()
+  # On Format drive's screen, tap FAT32 and dump again: no file is picked yet.
+  if [ "$demo" = confirm-format ]; then
+    at=$(python3 -I "$CHECK" --center /tmp/hf-ui.xml FAT32)
+    if [ -n "$at" ]; then
+      adb -s "$S" shell input tap $at
+      sleep 1
+      rm -f /tmp/hf-ui-1.xml
+      adb -s "$S" shell rm -f /sdcard/hf-ui.xml
+      adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
+      adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui-1.xml
+      if grep -q '</hierarchy>' /tmp/hf-ui-1.xml; then
+        steps+=(/tmp/hf-ui-1.xml)
+      else
+        echo "Layout check: FAILED, no screen dump arrived for $demo after tapping FAT32"
+        fail=1
+      fi
+    fi
+  fi
   if [ "$demo" = labs-tools ]; then
     w=${size%x*}
     h=${size#*x}

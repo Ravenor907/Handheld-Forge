@@ -67,7 +67,7 @@ class ForgeService : Service() {
                 distroId == FORMAT_ID || distroId == VENTOY_ID -> runTool(distroId, stickKey, intent.getBooleanExtra(EXTRA_SECURE_BOOT, true))
                 distroId == IMPORT_ID -> runImport(intent.getStringArrayListExtra(EXTRA_URIS).orEmpty().map { Uri.parse(it) }, stickKey)
                 distroId == TEST_ID -> runTest(stickKey)
-                distroId == BIOS_ID && file != null -> runBios(
+                distroId == BIOS_ID -> runBios(
                     file, intent.getStringExtra(EXTRA_NAME).orEmpty(), stickKey, intent.getLongExtra(EXTRA_BYTES, -1L),
                 )
                 distroId == CHECK_ID -> runCheck(intent.getStringExtra(EXTRA_CHECK_DISTRO), file, stickKey)
@@ -211,8 +211,8 @@ class ForgeService : Service() {
         }
     }
 
-    /** Labs: a FAT32 drive holding a BIOS file, or everything in the maker's zip, for a board's flash tool. */
-    private fun runBios(uri: Uri, newName: String, stickKey: String, expectedBytes: Long) {
+    /** A FAT32 drive: empty ([uri] null), or holding a file or everything in a zip (a BIOS update, say). */
+    private fun runBios(uri: Uri?, newName: String, stickKey: String, expectedBytes: Long) {
         val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HandheldForge:write")
         wake.acquire(60 * 60 * 1000L)
@@ -222,10 +222,10 @@ class ForgeService : Service() {
                 Jobs.progress(st, d, t)
                 maybeNotify(st, d, t)
             }
-            val (picked, size) = describeFile(this, uri)
+            val (picked, size) = if (uri == null) "" to -1L else describeFile(this, uri)
             val sticks = UsbSticks(this)
             val result = BiosJob.run(
-                { contentResolver.openInputStream(uri) ?: throw IOException("Couldn't open $picked") },
+                uri?.let { u -> { contentResolver.openInputStream(u) ?: throw IOException("Couldn't open $picked") } },
                 newName.ifBlank { picked }, size, cacheDir, expectedBytes,
                 { use ->
                     val device = sticks.device(stickKey) ?: throw IOException("The USB drive was unplugged.")
@@ -241,7 +241,7 @@ class ForgeService : Service() {
                 Outcome.OK, result.names.joinToString("\n"),
                 if (result.released) setOf(FLAG_BIOS, FLAG_RELEASED) else setOf(FLAG_BIOS),
             )
-            done("The BIOS drive is ready")
+            done("The drive is formatted")
         } catch (e: CancelledException) {
             Jobs.finish(
                 Outcome.CANCELLED,
@@ -252,7 +252,7 @@ class ForgeService : Service() {
         } catch (e: Exception) {
             Jobs.log("${e.javaClass.simpleName}: ${e.message}")
             Jobs.finish(Outcome.ERROR, BiosJob.failure(e.message ?: e.javaClass.simpleName, erased), setOf(FLAG_BIOS))
-            done("The BIOS drive wasn't made")
+            done("The drive wasn't finished")
         } finally {
             if (wake.isHeld) wake.release()
             worker = null
@@ -632,7 +632,9 @@ class ForgeService : Service() {
         }
 
         const val BIOS_ID = "bios-drive"
+        /** The job's name when files go on the FAT32 drive; with none it's [FORMAT_NAME]. */
         const val BIOS_NAME = "BIOS update drive"
+        const val FORMAT_NAME = "Format drive"
         const val FLAG_BIOS = "bios"
         /** The BIOS drive was let go of cleanly, so it can be unplugged. */
         const val FLAG_RELEASED = "released"
@@ -640,18 +642,18 @@ class ForgeService : Service() {
         const val EXTRA_BYTES = "bytes"
 
         /**
-         * Labs: make a BIOS update drive (erases it). [name] is what a single file is called on it,
-         * [driveBytes] the size of the drive that was confirmed (null: unknown, so the job refuses).
+         * Format as FAT32 (erases the drive), then copy [uri] onto it unless it's null. [name] is what a
+         * single file is called there, [driveBytes] the size of the drive that was confirmed (null:
+         * unknown, so the job refuses).
          */
-        fun startBios(context: Context, uri: Uri, name: String, stickKey: String, stickLabel: String, driveBytes: Long?) {
-            Jobs.begin(BIOS_NAME, stickLabel, local = true)
+        fun startBios(context: Context, uri: Uri?, name: String, stickKey: String, stickLabel: String, driveBytes: Long?) {
+            Jobs.begin(if (uri == null) FORMAT_NAME else BIOS_NAME, stickLabel, local = true)
             val i = Intent(context, ForgeService::class.java)
                 .putExtra(EXTRA_DISTRO, BIOS_ID)
                 .putExtra(EXTRA_STICK, stickKey)
-                .putExtra(EXTRA_URI, uri.toString())
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_BYTES, driveBytes ?: -1L)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (uri != null) i.putExtra(EXTRA_URI, uri.toString()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             ContextCompat.startForegroundService(context, i)
         }
 
@@ -754,7 +756,7 @@ class ForgeService : Service() {
     }
 }
 
-/** The BIOS update drive job, apart from Android so it can be tested with a file as the drive. */
+/** The FAT32 drive job, apart from Android so it can be tested with a file as the drive. */
 internal object BiosJob {
     /** [released]: the drive was closed cleanly after writing, so it's safe to unplug. */
     class Done(val names: List<String>, val released: Boolean)
@@ -763,17 +765,19 @@ internal object BiosJob {
     class Look(val zip: Boolean, val names: List<String>)
 
     /**
-     * The picked file as the writer wants it. A zip (known by its content) is first copied into
-     * [cache], read from there and deleted when [block] ends, however it ends.
+     * The picked file as the writer wants it; no sources when [open] is null (no file). A zip (known by
+     * its content) is first copied into [cache], read from there and deleted when [block] ends, however
+     * it ends.
      */
     private fun <T> withSources(
-        open: () -> InputStream,
+        open: (() -> InputStream)?,
         name: String,
         size: Long,
         cache: File,
         cancel: () -> Boolean,
         block: (Fat32.Sources, Boolean) -> T,
     ): T {
+        if (open == null) return block(Fat32.Sources(emptyList(), emptyList()), false)
         val head = ByteArray(4)
         open().use { input ->
             var n = 0
@@ -827,9 +831,12 @@ internal object BiosJob {
     fun shortNames(names: List<String>): String =
         names.take(6).joinToString(", ") + if (names.size > 6) " and ${names.size - 6} more" else ""
 
-    /** Makes the drive. [withDrive] opens it, runs what it's given and lets the drive go again. */
+    /**
+     * Makes the drive, empty when [open] is null. [withDrive] opens it, runs what it's given and lets
+     * the drive go again.
+     */
     fun run(
-        open: () -> InputStream,
+        open: (() -> InputStream)?,
         name: String,
         size: Long,
         cache: File,

@@ -244,4 +244,51 @@ class BiosJobTest {
         assertEquals("f1, f2, f3, f4, f5, f6", BiosJob.shortNames(names.take(6)))
         assertEquals("f1, f2, f3, f4, f5, f6 and 1 more", BiosJob.shortNames(names))
     }
+
+    /** Format drive with FAT32 and no file picked. */
+    private fun runEmpty(dev: BlockDevice, expected: Long = dev.sizeBytes, onErase: () -> Unit = {}) = BiosJob.run(
+        null, "", -1L, cache, expected,
+        { use -> gate.enter("stick", 0)!!.use { use(dev) } },
+        { _, _, _ -> }, {}, { false }, verify = true, onErase = onErase,
+    )
+
+    private fun BlockDevice.sector(lba: Long) = ByteArray(blockSize).also { read(lba, 1, it) }
+
+    @Test
+    fun aDriveWithNoFileIsAnEmptyFat32OfTheSameLayout() {
+        var erased = false
+        val done = runEmpty(disk, onErase = { erased = true })
+        assertEquals(emptyList<String>(), done.names)
+        assertTrue(done.released)
+        assertTrue(erased)
+        assertEquals(emptyList<String>(), Fat32.readVolume(disk).map { it.name })
+
+        val other = FileDisk(Files.createTempFile("bios", ".img").toFile().apply { deleteOnExit() }, 136_000)
+        run(rom, "MSI.ROM", dev = other)
+        // The same partition table, apart from the random disk id.
+        fun table(d: BlockDevice) = d.sector(0).also { it.fill(0, 440, 444) }
+        assertArrayEquals(table(other), table(disk))
+        // The same boot sector and its copy, apart from the random volume id.
+        for (lba in longArrayOf(2048, 2054)) {
+            fun boot(d: BlockDevice) = d.sector(lba).also { it.fill(0, 67, 71) }
+            assertArrayEquals(boot(other), boot(disk))
+        }
+        val info = disk.sector(2049)
+        assertEquals("RRaA", String(info, 0, 4, Charsets.ISO_8859_1))
+        assertEquals("rrAa", String(info, 484, 4, Charsets.ISO_8859_1))
+        assertDriveFree()
+        assertCacheEmpty()
+    }
+
+    @Test
+    fun withNoFileADriveThatIsNotTheConfirmedSizeIsNeverWritten() {
+        for (confirmed in listOf(disk.sizeBytes + 512, -1L)) {
+            var erased = false
+            val e = assertThrows(IOException::class.java) { runEmpty(disk, expected = confirmed, onErase = { erased = true }) }
+            assertEquals("This isn't the drive you confirmed. Check the drive and start again.", e.message)
+            assertFalse(erased)
+            assertUntouched()
+            assertDriveFree()
+        }
+    }
 }

@@ -40,7 +40,34 @@ def top_bar(all_nodes, width, dp, font):
     return problems
 
 
+def format_screen(demo, found, after_tap, dp, font):
+    """Format drive's confirm screen: both formats offered, FAT32 can take a file, no label cut."""
+    problems = []
+    views = [found]
+    if demo == "confirm-format":
+        if "exFAT" not in found or "FAT32" not in found:
+            problems.append("the Format drive screen offers no FAT32")
+        # The dump after tapping FAT32: no file is picked, so one can be chosen.
+        views += after_tap
+        if not after_tap or "Choose file" not in after_tap[0]:
+            problems.append('"Choose file" is not on the FAT32 screen')
+        elif "Erase and format" not in after_tap[0]:
+            problems.append('"Erase and format" is not on the FAT32 screen')
+    for label in ("Go back", "exFAT", "FAT32", "Choose file", "Remove file", "Erase and format"):
+        # One line is at most about 30 dp at font 1.0, two lines about 40 or more.
+        heights = [d[label][3] - d[label][1] for d in views if label in d]
+        if heights and max(heights) > 30 * font * dp:
+            problems.append(f'"{label}" wraps onto more than one line ({max(heights)} px)')
+    return problems
+
+
 def main():
+    if sys.argv[1] == "--center":
+        # Where to tap a text, as "x y"; nothing when it isn't on the screen.
+        b = dict(nodes(open(sys.argv[2], encoding="utf-8").read())).get(sys.argv[3])
+        if b:
+            print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+        return 0
     path, demo, label, size, dens, font = sys.argv[1:7]
     width, height = map(int, size.split("x"))
     dp = int(dens) / 160
@@ -48,7 +75,7 @@ def main():
     found = dict(all_nodes)
     problems = top_bar(all_nodes, width, dp, float(font)) if demo == "labs" else []
     if demo == "labs-tools":
-        # One more dump per scroll step; the last is the page's end, where the BIOS card's button must be.
+        # One more dump per scroll step; the last is the page's end.
         views = [found] + [dict(nodes(open(f, encoding="utf-8").read())) for f in sys.argv[7:]]
         for button in ("Test", "Check", label):
             heights = [d[button][3] - d[button][1] for d in views if button in d]
@@ -59,6 +86,9 @@ def main():
             elif max(heights) < 12 * dp:
                 problems.append(f'tool button "{button}" is never wholly on screen ({max(heights)} px tall)')
         found = views[-1]
+    if demo.startswith("confirm-format"):
+        after_tap = [dict(nodes(open(f, encoding="utf-8").read())) for f in sys.argv[7:]]
+        problems += format_screen(demo, found, after_tap, dp, float(font))
     b = found.get(label)
     if b is None:
         problems.append(f'"{label}" is not on the screen')
