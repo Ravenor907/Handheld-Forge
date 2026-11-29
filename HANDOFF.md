@@ -1,6 +1,7 @@
 # Handheld Forge hand-off: read this to take over
 **Last updated:** 2026-11-29 05:43.
 **Owner:** Ravenor907. Desktop link: ~/Desktop/Handoffs/Handheld-Forge.md.
+**Spare PC, 2026-11-29 05:36 (from the AlgizOS chat): stable and open for use** as a second work machine (24 threads, 31 GB memory, `/tmp` 24 GB, phone emulators possible). The owner updated its BIOS and turned XMP on; a 5-minute memory and CPU stress test passed. Use it through `spare` on this PC; guide: `~/Projects/Random/resources/spare-pc.md`.
 
 ## Where things stand
 Android app and Linux desktop app, version 1.0 (owner, 2026-11-28 23:41: "1.0"; was 0.10.0, the last release on GitHub, 19 Nov). One dot from now on; a test (test_version_has_one_dot_in_both_apps) keeps both apps on one matching one-dot number. Android versionCode 1000 (was 100). Requests 1 and 2 merged into main (owner's yes at 23:39 that the S25 looks right) and pushed to GitHub at 04:27 (dac429a), after `tools/check.sh` passed on that commit. GitHub's CI and Android runs for it are queued for this PC's runner, and ran after the owner's yes at 05:06 (hf-ci@1 started and enabled again): Android passed; CI failed in one job, Python 3.10, `tests/test_perf_paths.py::DriveTestHelperTests::test_cancel_and_drive_errors_leave_no_thread` (`1 != 2`: a thread left by an earlier test ended during this one; a flaky test, not an app fault; its fix is part of piece 0). The Python 3.13, catalog-links and real-udisks jobs passed. 1.0 not released; no release notes yet (docs/release-notes/0.10.0.md is the last).
