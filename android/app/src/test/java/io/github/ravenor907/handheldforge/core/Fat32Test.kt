@@ -12,6 +12,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.time.LocalDateTime
+import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -422,6 +423,51 @@ class Fat32Test {
                 assertTrue(e.message!!.contains("changed size"))
                 untouched(dev)
             }
+        }
+    }
+
+    @Test
+    fun aUnicodePathFieldDoesNotRenameAZipMember() {
+        // Info-ZIP field 0x7075: version 1, the CRC of the plain name, another name. The desktop ignores it.
+        val other = "other.rom".toByteArray()
+        val crc = CRC32().apply { update("plain.rom".toByteArray()) }.value.toInt()
+        val extra = ByteBuffer.allocate(9 + other.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0x7075).putShort((5 + other.size).toShort()).put(1).putInt(crc).put(other).array()
+        val file = tmp.newFile()
+        // Not UTF-8: with that mark set, the field would be skipped anyway.
+        ZipOutputStream(file.outputStream(), Charsets.ISO_8859_1).use { z ->
+            z.putNextEntry(ZipEntry("plain.rom").apply { this.extra = extra })
+            z.closeEntry()
+        }
+        assertEquals(listOf("plain.rom" to 0L), Fat32.sourcesFor(file).files)
+    }
+
+    @Test
+    fun aZipMemberLongerThanItsHeaderSaysIsDamaged() {
+        val file = zip("a.rom" to "abc".repeat(1000).toByteArray())
+        val raw = file.readBytes()
+        val dir = (0 until raw.size - 3).first { ascii(raw, it, it + 4) == "PK\u0001\u0002" }
+        le(raw).putInt(dir + 24, 1000) // the unpacked size in the zip's directory
+        file.writeBytes(raw)
+        marked().use { dev ->
+            fun image() = MessageDigest.getInstance("SHA-256").digest(dev.sectors(0, dev.blockCount.toInt())).toList()
+            val before = image()
+            val e = assertThrows(WriteException::class.java) { make(dev, file) }
+            assertEquals("This zip file is damaged. Download it again.", e.message)
+            assertEquals(before, image())
+        }
+    }
+
+    @Test
+    fun theLoggedSizeHasADotInEveryLanguage() {
+        val was = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.GERMANY)
+            val logs = ArrayList<String>()
+            disk(mib = 65).use { make(it, bios(1000), log = { line -> logs.add(line) }) }
+            assertTrue(logs.toString(), logs.any { it.startsWith("Making a 0.1 GB FAT32 partition") })
+        } finally {
+            Locale.setDefault(was)
         }
     }
 

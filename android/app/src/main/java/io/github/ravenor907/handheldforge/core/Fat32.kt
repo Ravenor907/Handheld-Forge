@@ -11,6 +11,7 @@ import java.nio.ByteOrder
 import java.nio.charset.Charset
 import java.security.MessageDigest
 import java.time.LocalDateTime
+import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 
@@ -309,7 +310,8 @@ object Fat32 {
     private fun openZip(file: File): ZipFile {
         // Names without the UTF-8 mark are in the old DOS character set, as on the desktop.
         val charset = if (Charset.isSupported("IBM437")) Charset.forName("IBM437") else Charsets.UTF_8
-        return ZipFile.builder().setFile(file).setCharset(charset).get()
+        // The Info-ZIP Unicode Path field is ignored, as on the desktop, so both give a member the same name.
+        return ZipFile.builder().setFile(file).setCharset(charset).setUseUnicodeExtraFields(false).get()
     }
 
     private fun ZipFile.members(): List<ZipArchiveEntry> = entries.toList().filter { !it.name.endsWith("/") && !it.name.endsWith("\\") }
@@ -337,6 +339,8 @@ object Fat32 {
                     if (n >= 0) {
                         crc.update(b, off, n)
                         count += n
+                        // Longer than the zip says: the desktop calls this damaged too.
+                        if (count > entry.size) throw WriteException(DAMAGED)
                     } else if (count == entry.size && crc.value != entry.crc) {
                         throw WriteException(DAMAGED)
                     }
@@ -409,7 +413,7 @@ object Fat32 {
         p.skipped.forEach { log("Left out $it: another file already has that name") }
         log("Checking the files")
         for (f in p.files) pieces(f, sources[f.source], buf, cancel) { _, _ -> }
-        log("Making a ${"%.1f".format(p.partitionBytes / 1e9)} GB FAT32 partition on ${dev.name}")
+        log("Making a ${String.format(Locale.ROOT, "%.1f", p.partitionBytes / 1e9)} GB FAT32 partition on ${dev.name}")
         stage(phase, 0, total)
         /** Calls [piece] with each command-sized stretch of the zeroed areas and tables. */
         fun regions(piece: (lba: Long, data: ByteArray, at: Int, n: Int) -> Unit) {
