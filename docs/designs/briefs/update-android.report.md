@@ -61,3 +61,56 @@ Emulator hf-s25 only (no real device), 06:33 to 06:36. These runs used the code 
 
 ## Commit(s)
 d515e647f898ec408873de0cc0469346f8837cfc (branch update-android, not pushed)
+
+## Fix round (builder 06:47 to 06:49, commit e043657, from update-android-fix.md)
+
+Before it: verifier PASS on d515e64 (06:43 to 06:46: AppUpdateTest 9 run 0 fail, whole app 33 suites 0 fail) and the reviewer's five findings (06:43 to 06:44), all in the fix brief.
+
+# Piece 4 fix round: the phone's Update button
+
+## Ran
+New tests against the old code (only stubs added for `limit` and `cacheLeftovers` so they compile):
+```
+19 tests completed, 9 failed
+JsonTest endlessListsAreRefused :: StackOverflowError
+JsonTest endlessObjectsAreRefused :: StackOverflowError
+JsonTest sixtyFiveDeepIsRefused :: accepted
+AppUpdateTest aDeeplyNestedAnswerGivesAPlainMessage :: StackOverflowError
+AppUpdateTest asksForGitHubsLargestPage :: AssertionError
+AppUpdateTest aNewerReleaseWithoutAHashFileDoesNotHideAnOlderOne :: NullPointerException (nothing offered)
+AppUpdateTest aStatedSizeOverTheLimitIsRefused :: accepted
+AppUpdateTest aDownloadThatPassesTheLimitIsStopped :: said "The download was damaged" (all 64 MB were taken)
+AppUpdateTest theStartUpCleanUpLeavesTheUpdateFolderAlone :: expected [list.json, ventoy] but was [list.json, update, ventoy]
+```
+(`sixtyFourDeepParses` passed before and after, as it should.)
+
+After the fixes, `:app:assembleDebug :app:testDebugUnitTest` with `*AppUpdateTest`, `*JsonTest`, `*Catalog*`, `*Ventoy*`: exit 0, only an SDK XML version warning.
+Tests/failures: AppUpdate 15/0 (the 9 old ones unchanged), Json 4/0, Catalog 8/0, CatalogRefresh 20/0, Ventoy 4/0, VentoyConfig 4/0, VentoyImport 8/0, BreakVolume 1/0, ExFat 1/0, ImageStore 1/0.
+
+## Fix 5: order of events (line numbers in MainActivity.kt)
+- `cleanFolder` (189) holds the Updater's lock while it checks `holdsFile()` and deletes `cache/update`. It runs right in `onCreate` (389), not later on a thread.
+- `run` sets the step (197) under the same lock; for a download that is Downloading. The folder and file are made afterwards (233, 234).
+- Clean-up first: it removes only old files, and the download then makes the folder again. Download first: the step is already Downloading, so nothing is deleted.
+- `Storage.cleanOnStart` (390) now always runs and skips `update` (`AppUpdate.cacheLeftovers`, tested). It still does nothing while a drive job runs, as before; a leftover update is removed by `cleanFolder` even then.
+- The lock itself is **not verified by a test** (the Updater is private and needs Android).
+
+## Device proof
+none
+
+## Not verified
+- The race of fix 5 on a real phone, and the lock logic by a test.
+- The layout check and any emulator run (the coordinator runs it after the rebase).
+- The size limit against the real 200 MB (tested with small limits). A size is only reported every few MB, so a too big download is stopped a few MB after it starts or passes the limit, not at the first byte.
+- GitHub's real answer with 100 releases (it must stay under the existing 4 MB read limit; if it grows past that, the check says it couldn't check).
+- The full `tools/check.sh` (run at merge).
+
+## Changed beyond the brief
+- `Updater.holdsFile` is now private (nothing outside uses it).
+- The folder name is one constant, `AppUpdate.FOLDER`.
+- Size: 156 added, 25 removed.
+
+## Docs lines
+None needed. If the docs mention the check: "The Update button offers the newest phone release that has both the app and its checksum."
+
+## Commit(s)
+e04365745aab74d721db46f3799da8b61f7e1280 (on update-android, on top of d515e64; not pushed)
