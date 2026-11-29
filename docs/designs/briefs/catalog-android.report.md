@@ -39,3 +39,49 @@ none
 
 ## Commit(s)
 e192710543fd741591e64e1145e745cb9625e752 (branch catalog-android, not pushed)
+
+
+---
+
+# Phone list fix round: report
+
+## Ran
+Commit `42555bba413d087c43d18d12eba7162eec2a5757`. Android line from builder-rules.md, tests `*CatalogRefreshTest`, `*CatalogTest`, `*VerifyTest`, `*DownloaderTest`, plus `:app:assembleDebug`.
+
+- **Final run on the commit** (`--rerun-tasks`, 05:59): exit 0. CatalogRefreshTest 17 (6.7 s), CatalogTest 6, DownloaderTest 10, VerifyTest 4: 0 failures, 0 errors, 0 skipped. app-debug.apk built (8,616,039 bytes). Last output line: only the "SDK XML version 4" warning.
+- **New tests on the old code** (with temporary stand-ins so they compile: a `timedMatch` with no limit and a 3-argument `newestBuild` that ignores the limit): `37 tests completed, 6 failed`:
+  - patternsAndAddressesCannotHangOrBloatTheList: timed out after 15 s
+  - aMatchIsGivenUpEvenWhenTheEngineNeverReadsThroughTheWrapper: timed out after 5 s
+  - newestBuildGivesUpOnAPatternThatHangsOrRunsOutOfStack: timed out after 15 s
+  - drippedHeadersAreCutOffAtTheLimit: assertion failed after 6 s
+  - aDriveSizeOutOfRangeOrBelowTheBuiltInOneFallsBack: assertion failed
+  - anIdStaysInItsOwnFile: assertion failed (its first version passed on the old code, because the address check dropped the made-up entry; it now moves the real built-in entries)
+- **Two new tests that did NOT fail on the old code:** aDrippedBodyIsCutOffAtTheLimit (the brief's slow-server test) and aListCutOffAtTheLimitIsNotTakenAsWhole. The old code already checked the clock after each read, so a dripped body was cut off; the real hole was dripped headers.
+- With the brief's approach (a side thread calling `disconnect()`), aDrippedBodyIsCutOffAtTheLimit then FAILED (6 s): on Java 17, `disconnect()` waited for the server. Hence the change below.
+
+## Device proof
+none
+
+## Not verified
+- The real fetch from GitHub on a phone.
+- Anything on Android itself (no device or emulator): the time limit, the stack limit and the connection cut-off ran only on Java 17.
+- **A phone cannot stop a running match.** Android's `Matcher` copies the text with `toString()` before matching (checked in AOSP libcore `Matcher.java`), so the clock in the wrapper never runs there. The app stops waiting after 2 s, but the abandoned thread keeps using a processor core until the match ends or the app is closed. The spec line "Phone: the text is wrapped so that reading a character checks the clock" should be corrected.
+- **Still open, needs a decision (outside this brief):** the 2 s limit is per entry, with no total limit. The saved copy is the fetched text with the bad entries still in it, so every app start checks them again, 2 s each. `ForgeService` reads the list through `CatalogStore.lists` (line 663); I did not check whether that is on the screen thread. A hostile 256 KB list with hundreds of never-ending patterns could stall the app for many minutes. Suggested fix: a total time budget per list (over budget: throw the file away), or save only the entries that passed.
+- The desktop side of these rules.
+- `tools/check.sh` (the coordinator runs it at merge).
+
+## Changed beyond the brief
+- `timedMatch` also runs each match on its own thread with a bounded wait, because the wrapper alone does nothing on a phone. One extra test covers it.
+- The fetch runs the whole request on a side thread and waits at most the limit, then calls `disconnect()` from another thread. The brief's "daemon thread that calls disconnect" was not enough (see Ran).
+- `ImageSource.build` is now worked out once per object (`by lazy`), not on every use.
+- `newestBuild` has a second 3-argument form for the test's short limit; the existing call and tests are unchanged.
+- Tests use `(.*a){20}$`, not the spec's `(a+)+$`: Java 17 finishes the latter in 1 ms, so it proves nothing.
+- A built-in id is also dropped when `min_drive_gb` is left out and the default (16) is below the built-in value. Only Batocera (32, Labs) is affected. The desktop app should do the same.
+- Size: 202 changed lines (80 app code, 122 tests), over the "about 150".
+- **Left behind:** `/tmp/handheld-forge-build/catalog-android/probe/` (one small throwaway `P.java`). The safety check blocked my removal of it, so it is left for a person to delete. The rest of the build folder is deleted.
+
+## Docs lines
+none
+
+## Commit(s)
+`42555bba413d087c43d18d12eba7162eec2a5757` Phone app: a fetched list can't hang or crash the app: patterns and the whole fetch have a time limit, wild drive sizes are dropped, and each system stays in its own list
