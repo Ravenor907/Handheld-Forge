@@ -14,7 +14,7 @@ cache=$HOME/.cache/handheld-forge
 mkdir -p "$cache" "$(dirname "$wt")"
 git -C "$repo" worktree add -q -b "$piece" "$wt" main
 cat > "$cache/prompt-$piece.txt" <<P
-You are the builder for one piece of Handheld Forge version 1.0: "$piece".
+You are the builder for one piece of Handheld Forge: "$piece".
 Your worktree is $wt (branch $piece); you are already in it. Work only there.
 Read docs/designs/briefs/builder-rules.md first, then your brief docs/designs/briefs/$piece.md and the spec it names, all inside your worktree. Follow them exactly: the files to read, the files you own, the checks under "Done" (write the tests first), the size limit, and the rules (build output only under /tmp/handheld-forge-build/$piece/, at most 12 threads, no push, no real devices, no writes under ~/.claude, commits as Ravenor907 <Ravenor907@users.noreply.github.com>, no long dashes).
 Append progress lines to progress.log at the top of the worktree after each step. Before stopping, commit your work on branch $piece, then write .agent-results.md and REPORT.md at the top of the worktree as builder-rules.md says (neither is committed). If something blocks you or a file outside your area is needed, stop and say so in REPORT.md instead of guessing.
