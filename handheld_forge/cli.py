@@ -160,42 +160,34 @@ def cmd_write(a: argparse.Namespace) -> int:
 
 
 def cmd_format(a: argparse.Namespace) -> int:
-    if a.file and not a.fat32:
-        print("A file can only be put on a FAT32 drive: add --fat32.", file=sys.stderr)
-        return 1
-    if a.name and not a.file:
-        print("--name is the name of a file on the drive: add --file.", file=sys.stderr)
-        return 1
-    if a.fat32:
-        return _format_fat32(a)
-    from . import jobs
-    drive = _drive(a.device)
-    if drive is None or not _erase_ok(a, drive, "and leave one empty exFAT partition."):
-        return 1
-    jobs.format_drive(drive, _Bar(), _log)
-    print("\nDone. One exFAT partition, ready on Windows, macOS, Linux and SteamOS.")
-    return 0
-
-
-def _format_fat32(a: argparse.Namespace) -> int:
     from pathlib import Path
 
     from . import jobs
+    if a.name and not a.file:
+        print("--name is the name of a file on the drive: add --file.", file=sys.stderr)
+        return 1
     drive = _drive(a.device)
     if drive is None:
         return 1
     path = Path(a.file) if a.file else None
-    jobs.bios_files(drive, path, a.name)  # refuse before asking to erase
-    if not _erase_ok(a, drive, "and make one FAT32 partition of at most 32 GB."):
+    jobs.format_files(drive, a.fs, path, a.name)  # refuse before asking to erase
+    kind = jobs.FS_NAMES[a.fs]
+    size = " of at most 32 GB" if a.fs == "fat32" else ""
+    if not _erase_ok(a, drive, f"and make one {kind} partition{size}."):
         return 1
     with SleepBlocker():
-        names, ejected = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
+        names, ejected = jobs.format_drive(drive, a.fs, path, a.name, _Bar(), _log,
+                                           verify=settings.load().verify)
     unplug = "It's safe to unplug." if ejected else "Eject it before you unplug it."
     if not names:
-        print(f"\nDone. One empty FAT32 drive. {unplug}")
+        if a.fs not in jobs.RAW_FORMATS:  # made by the system, left plugged in
+            unplug = "Unplug it and plug it back in to use it."
+        print(f"\nDone. One empty {kind} drive. {unplug}")
         return 0
     print(f"\nDone. On the drive: {', '.join(names)}. {unplug}")
-    print("A BIOS flash button needs the exact name the board's manual gives (e.g. MSI.ROM or GIGABYTE.bin).")
+    if a.fs == "fat32":
+        print("A BIOS flash button needs the exact name the board's manual gives "
+              "(e.g. MSI.ROM or GIGABYTE.bin).")
     return 0
 
 
@@ -317,10 +309,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--device", required=True)
     s.add_argument("file")
     s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
-    s = sub.add_parser("format", help="erase the drive to one exFAT or FAT32 partition")
+    s = sub.add_parser("format", help="erase the drive to one exFAT, FAT32, NTFS or ext4 partition")
     s.add_argument("--device", required=True)
-    s.add_argument("--fat32", action="store_true", help="FAT32, at most 32 GB, instead of exFAT")
-    s.add_argument("--file", help="with --fat32: put this file, or the files in a BIOS maker's zip, on it")
+    kind = s.add_mutually_exclusive_group()
+    kind.add_argument("--fs", choices=["exfat", "fat32", "ntfs", "ext4"], default="exfat",
+                      help="file system (default exfat; FAT32 is at most 32 GB)")
+    kind.add_argument("--fat32", dest="fs", action="store_const", const="fat32", help="same as --fs fat32")
+    s.add_argument("--file", help="put this file, or the files in a zip, on the drive")
     s.add_argument("--name", help="name on the drive for a single --file")
     s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
     s = sub.add_parser("ventoy", help="install Ventoy, list, add or remove images, pick one to start")

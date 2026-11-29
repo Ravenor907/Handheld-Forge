@@ -300,7 +300,7 @@ class GuiParityTests(unittest.TestCase):
         w.resize(620, 760)
         w.show()
         self.assertFalse(w.settings.labs)
-        self.assertEqual("Empty drive: exFAT or FAT32", w.format_tile.subtitle)
+        self.assertEqual("Empty drive: exFAT, FAT32, NTFS or ext4", w.format_tile.subtitle)
         self.confirm_format(w)
         self.assertEqual("Erase this drive?", w.confirm_title.text())
         self.assertEqual("SanDisk Extreme", w.confirm_tile.title)
@@ -310,7 +310,7 @@ class GuiParityTests(unittest.TestCase):
         self.assertEqual(("FAT32", "BIOS updates, older devices"),
                          (w.fat_fat32.title, w.fat_fat32.subtitle))
         self.assertTrue(w.fat_exfat.isChecked())
-        self.assertFalse(w.file_box.isVisibleTo(w))
+        self.assertTrue(w.file_box.isVisibleTo(w))
         self.assertFalse(w.bios_name_box.isVisibleTo(w))
         self.assertFalse(w.keep_card.isVisibleTo(w))
         self.assertFalse(w.sb_box.isVisibleTo(w))
@@ -319,7 +319,8 @@ class GuiParityTests(unittest.TestCase):
         self.assertEqual("Erase and format", w.erase_btn.text())
         self.assertEqual(1, sum(lab.isVisibleTo(w) for lab in w.check_labels))  # nothing to download
         self.shot(w, "b1-confirm-exfat")
-        self.assertEqual(("format", {}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "exfat", "path": None, "name": None}),
+                         self.start_from_confirm(w))
 
         # FAT32 with no file.
         w.fat_fat32.click()
@@ -333,7 +334,8 @@ class GuiParityTests(unittest.TestCase):
         self.assertIn("password", w.confirm_warning.text())
         self.assertEqual("Erase and format", w.erase_btn.text())
         self.shot(w, "b2-confirm-fat32")
-        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "fat32", "path": None, "name": None}),
+                         self.start_from_confirm(w))
 
         # A single file, through the file chooser, with its name field.
         rom = Path(self.tmp.name) / "E7D25AMS.1A0"
@@ -347,23 +349,29 @@ class GuiParityTests(unittest.TestCase):
         self.assertTrue(w.remove_file_btn.isVisibleTo(w))
         w.bios_name.setText("MSI.ROM")
         self.shot(w, "b3-confirm-file")
-        self.assertEqual(("fat32", {"path": rom, "name": "MSI.ROM"}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "fat32", "path": rom, "name": "MSI.ROM"}),
+                         self.start_from_confirm(w))
 
-        # exFAT hides the file and does not use it.
+        # The file stays when the format changes; the name field too, without the BIOS hint.
         w.fat_exfat.click()
-        self.assertFalse(w.file_box.isVisibleTo(w))
-        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        self.assertTrue(w.file_box.isVisibleTo(w))
+        self.assertTrue(w.bios_name_box.isVisibleTo(w))
+        self.assertEqual("MSI.ROM", w.bios_name.text())
+        self.assertFalse(w.bios_hint.isVisibleTo(w))
         self.assertFalse(w.confirm_warning.isVisibleTo(w))
         self.assertIn("USB DRIVE", w.confirm_text.text())
-        self.assertEqual(("format", {}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "exfat", "path": rom, "name": "MSI.ROM"}),
+                         self.start_from_confirm(w))
 
         # Remove file.
         w.fat_fat32.click()
+        self.assertTrue(w.bios_hint.isVisibleTo(w))
         w.remove_file_btn.click()
         self.assertEqual("", w.file_what.text())
         self.assertFalse(w.remove_file_btn.isVisibleTo(w))
         self.assertFalse(w.bios_name_box.isVisibleTo(w))
-        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "fat32", "path": None, "name": None}),
+                         self.start_from_confirm(w))
 
         # The maker's zip: its file names, no name field.
         zipped = Path(self.tmp.name) / "board.zip"
@@ -372,7 +380,8 @@ class GuiParityTests(unittest.TestCase):
         w.set_fat_file(zipped)
         self.assertFalse(w.bios_name_box.isVisibleTo(w))
         self.assertIn("GIGABYTE.bin", w.file_what.text())
-        self.assertEqual(("fat32", {"path": zipped, "name": None}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "fat32", "path": zipped, "name": None}),
+                         self.start_from_confirm(w))
 
         # A file that can't be used is said right there, and nothing is picked.
         bad = Path(self.tmp.name) / "broken.zip"
@@ -382,7 +391,8 @@ class GuiParityTests(unittest.TestCase):
         self.assertIn("damaged", w.file_error.text())
         self.assertTrue(w.file_error.isVisibleTo(w))
         self.assertEqual("", w.file_what.text())
-        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+        self.assertEqual(("format", {"fs": "fat32", "path": None, "name": None}),
+                         self.start_from_confirm(w))
         for shown in (w.file_what, w.file_error, w.result_text):  # file names are never read as markup
             self.assertEqual(gui.Qt.PlainText, shown.textFormat())
 
@@ -404,25 +414,26 @@ class GuiParityTests(unittest.TestCase):
         w._leave_confirm()
 
         # Done screens.
-        self.finish(w, "fat32", result=([], True), path=None)
+        self.finish(w, "format", fs="fat32", result=([], True), path=None)
         self.assertEqual("Drive formatted", w.result_title.text())
         self.assertIn("SanDisk Extreme is now one empty FAT32 drive.", w.result_text.text())
         self.assertIn("It's safe to unplug.", w.result_text.text())
         self.assertFalse(w.result_after.isVisibleTo(w))
-        self.finish(w, "fat32", result=([], False), path=None)
+        self.finish(w, "format", fs="fat32", result=([], False), path=None)
         self.assertIn("Eject it", w.result_text.text())
         self.assertNotIn("safe to unplug", w.result_text.text())
-        self.finish(w, "fat32", result=(["MSI.ROM"], False), path=rom)
+        self.finish(w, "format", fs="fat32", result=(["MSI.ROM"], False), path=rom)
         self.assertIn("Eject it", w.result_text.text())
         self.assertNotIn("safe to unplug", w.result_text.text())
-        self.finish(w, "fat32", result=(["MSI.ROM", "<b>x</b>.txt"], True), path=zipped)
+        self.finish(w, "format", fs="fat32", result=(["MSI.ROM", "<b>x</b>.txt"], True), path=zipped)
         self.assertEqual("Drive formatted", w.result_title.text())
         self.assertIn("MSI.ROM, <b>x</b>.txt. It's safe to unplug.", w.result_text.text())
         self.assertIn("GIGABYTE.bin", w.result_after.text())
         self.assertIn("manual", w.result_after.text())
         self.assertEqual("Make another", w.result_btn.text())
         self.shot(w, "b4-done")
-        self.finish(w, "fat32", status="error", message="This zip file is damaged. Download it again.")
+        self.finish(w, "format", fs="fat32", status="error",
+                    message="This zip file is damaged. Download it again.")
         self.assertEqual("The drive wasn't finished", w.result_title.text())
         self.assertIn("damaged", w.result_text.text())
 
@@ -441,14 +452,79 @@ class GuiParityTests(unittest.TestCase):
         w.close()
         self.app.processEvents()
 
-    def test_the_fat32_worker_calls_the_job(self):
+    def test_all_four_formats_take_a_file(self):
+        """The owner's request: all the common formats on the Format button, each with a file."""
+        gui = self.gui
+        w = gui.MainWindow()
+        w.resize(620, 760)
+        w.show()
+        self.assertFalse(w.settings.labs)
+        self.confirm_format(w)
+        tiles = [w.fat_exfat, w.fat_fat32, w.fat_ntfs, w.fat_ext4]
+        self.assertEqual([("exFAT", "Big files, most devices"), ("FAT32", "BIOS updates, older devices"),
+                          ("NTFS", "Windows PCs"), ("ext4", "Linux PCs")],
+                         [(t.title, t.subtitle) for t in tiles])
+        self.assertTrue(all(t.isVisibleTo(w) for t in tiles))
+        grid = [w.fmt_grid.getItemPosition(w.fmt_grid.indexOf(t))[:2] for t in tiles]
+        self.assertEqual([(0, 0), (0, 1), (1, 0), (1, 1)], grid)
+        rom = Path(self.tmp.name) / "a.rom"
+        rom.write_bytes(bytes(100_000))
+        for tile, fs, shown in zip(tiles, ("exfat", "fat32", "ntfs", "ext4"),
+                                   ("exFAT", "FAT32", "NTFS", "ext4"), strict=True):
+            w.fat_exfat.click()
+            w._remove_fat_file()
+            tile.click()
+            self.assertIn("erased", w.confirm_text.text())
+            self.assertIn(shown, w.confirm_text.text())
+            self.assertEqual(fs in ("fat32", "ntfs"), w.confirm_warning.isVisibleTo(w), fs)
+            self.assertTrue(w.file_box.isVisibleTo(w))
+            self.assertTrue(w.choose_file_btn.isVisibleTo(w))
+            self.assertEqual(("format", {"fs": fs, "path": None, "name": None}), self.start_from_confirm(w))
+            with self.mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(rom), "")):
+                w.choose_file_btn.click()
+            self.assertTrue(w.bios_name_box.isVisibleTo(w))
+            self.assertEqual(fs == "fat32", w.bios_hint.isVisibleTo(w))
+            w.bios_name.setText("X.ROM")
+            self.shot(w, f"f-confirm-{fs}")
+            self.assertEqual(("format", {"fs": fs, "path": rom, "name": "X.ROM"}),
+                             self.start_from_confirm(w))
+
+        # A file the newly chosen format can't hold is dropped, and the page says why.
+        big = Path(self.tmp.name) / "big.iso"
+        with open(big, "wb") as f:
+            f.truncate(5 << 30)
+        w.fat_exfat.click()
+        w.set_fat_file(big)
+        self.assertEqual("", w.file_error.text())
+        w.fat_fat32.click()
+        self.assertIn("4 GB or more", w.file_error.text())
+        self.assertEqual(("format", {"fs": "fat32", "path": None, "name": None}), self.start_from_confirm(w))
+        w._leave_confirm()
+
+        # Done screens.
+        for fs, shown in (("exfat", "exFAT"), ("fat32", "FAT32"), ("ntfs", "NTFS"), ("ext4", "ext4")):
+            raw = fs in ("fat32", "ntfs")
+            self.finish(w, "format", fs=fs, result=([], raw), path=None)
+            self.assertEqual("Drive formatted", w.result_title.text())
+            self.assertIn(f"SanDisk Extreme is now one empty {shown} drive.", w.result_text.text())
+            self.assertIn("safe to unplug" if raw else "plug it back in", w.result_text.text())
+            self.finish(w, "format", fs=fs, result=(["X.ROM"], False), path=rom)
+            self.assertIn("now holds X.ROM.", w.result_text.text())
+            self.assertIn("Eject it", w.result_text.text())
+            self.assertNotIn("safe to unplug", w.result_text.text())
+            self.assertEqual(fs == "fat32", w.result_after.isVisibleTo(w))
+        w.close()
+        self.app.processEvents()
+
+    def test_the_format_worker_calls_the_job(self):
         gui = self.gui
         rom = Path(self.tmp.name) / "a.rom"
-        for path, name in ((None, None), (rom, "MSI.ROM")):
-            with self.mock.patch.object(gui.jobs, "bios_drive", return_value=([], True)) as job:
-                worker = gui.Worker(None, self.drive, "fat32", path=path, name=name)
-                self.assertEqual(([], True), worker._run_job())
-            self.assertEqual((self.drive, path, name), job.call_args.args[:3])
+        for fs in ("exfat", "fat32", "ntfs", "ext4"):
+            for path, name in ((None, None), (rom, "MSI.ROM")):
+                with self.mock.patch.object(gui.jobs, "format_drive", return_value=([], True)) as job:
+                    worker = gui.Worker(None, self.drive, "format", fs=fs, path=path, name=name)
+                    self.assertEqual(([], True), worker._run_job())
+                self.assertEqual((self.drive, fs, path, name), job.call_args.args[:4])
 
     def test_screens(self):
         from handheld_forge import drivetest, jobs

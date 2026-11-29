@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from handheld_forge import cli, download, fat32, jobs, maker, rawwrite, settings, ventoy, ventoy_config
+from handheld_forge import cli, download, fat32, jobs, maker, ntfs, rawwrite, settings, ventoy, ventoy_config
 from handheld_forge.blockdev import FileDisk
 from handheld_forge.config import Distro, ImageSource, load_labs
 from handheld_forge.drives import Drive
@@ -450,6 +450,201 @@ class OwnFileAndFormat(Base):
     def test_refuses_an_internal_drive(self):
         with self.assertRaises(rawwrite.RawWriteError):
             jobs.format_drive(self.drive, log=lambda m: None, udisks=FakeUD(self.dir, system=True))
+
+
+class FormatFsJobs(Base):
+    """Format drive as exFAT, ext4 or NTFS, each with an optional file (FAT32 is BiosDriveJob)."""
+
+    SIZE = 300 * MB
+
+    def setUp(self):
+        super().setUp()
+        self.drive = Drive("/dev/sdz", "sdz", self.SIZE, "Test Stick", ("sdz1",), True, "ok")
+        self.dev = self.dir / "device"
+        with open(self.dev, "wb") as f:  # sparse
+            f.truncate(self.SIZE)
+        self.ud = FakeUD(self.dir)
+        self.mnt = self.dir / "sdz1"  # where FakeUD mounts the new partition
+        self.data = disk_like(3 * MB + 17)
+        self.src = self.dir / "b.rom"
+        self.src.write_bytes(self.data)
+
+    def run_job(self, fs, path=None, name=None, **kw):
+        kw.setdefault("log", lambda m: None)
+        return jobs.format_drive(self.drive, fs, path, name, udisks=self.ud,
+                                 **self.opener_for(self.dev), **kw)
+
+    def order(self):
+        return [c[0] for c in self.ud.calls if c[1:2] != (block_of("sdz"),) or c[0] != "unmount"]
+
+    def zipped(self):
+        src = self.dir / "two.zip"
+        with zipfile.ZipFile(src, "w") as z:
+            z.writestr("a/ONE.bin", b"1" * 5000)
+            z.writestr("b/one.bin", b"2" * 10)  # same name: left out
+            z.writestr("b/x:y.txt", b"3")
+        return src
+
+    def test_exfat_with_a_file(self):
+        stages = []
+        names, ejected = self.run_job("exfat", self.src, "MSI.ROM", stage=lambda s, d, t: stages.append(s))
+        self.assertEqual((["MSI.ROM"], False), (names, ejected))  # not ejected: never "safe to unplug"
+        self.assertEqual(["unmount", "format", "create", "mount", "unmount"],
+                         [c[0] for c in self.ud.calls])
+        create = next(c for c in self.ud.calls if c[0] == "create")
+        self.assertEqual((0, "0x07", "", "exfat", {"label": "USB DRIVE"}), create[3:])
+        self.assertEqual(self.data, (self.mnt / "MSI.ROM").read_bytes())
+        self.assertEqual(["MSI.ROM"], [p.name for p in self.mnt.iterdir()])
+        self.assertEqual(block_of("sdz1"), self.ud.calls[-1][1])
+        self.assertTrue({"write", "check", "done"} <= set(stages))
+
+    def test_ext4_with_a_zip(self):
+        logs = []
+        names, _ = self.run_job("ext4", self.zipped(), log=logs.append)
+        self.assertEqual(["ONE.bin", "x_y.txt"], names)
+        self.assertEqual(["unmount", "format", "create", "mount", "unmount"],
+                         [c[0] for c in self.ud.calls])
+        self.assertIn(("format", block_of("sdz"), "dos"), self.ud.calls)
+        create = next(c for c in self.ud.calls if c[0] == "create")
+        self.assertEqual((0, "0x83", "", "ext4", {"label": "USB DRIVE", "take-ownership": True}), create[3:])
+        self.assertEqual(b"1" * 5000, (self.mnt / "ONE.bin").read_bytes())
+        self.assertEqual(b"3", (self.mnt / "x_y.txt").read_bytes())
+        self.assertTrue(any("Left out one.bin" in m for m in logs))
+
+    def test_empty_exfat_and_ext4_are_not_mounted(self):
+        for fs in ("exfat", "ext4"):
+            self.ud.calls.clear()
+            self.assertEqual(([], False), self.run_job(fs))
+            self.assertEqual(["unmount", "format", "create"], [c[0] for c in self.ud.calls])
+
+    def test_exfat_fallback_still_puts_the_file_on(self):
+        self.ud = FakeUD(self.dir, fail_format=True)
+        names, _ = self.run_job("exfat", self.src)
+        self.assertEqual(["b.rom"], names)
+        self.assertEqual(b"EXFAT   ", self.dev.read_bytes()[2048 * 512 + 3 : 2048 * 512 + 11])
+        self.assertEqual(self.data, (self.mnt / "b.rom").read_bytes())
+        self.assertIn(("mount", block_of("sdz1"), False), self.ud.calls)
+
+    def test_an_ext4_error_is_shown_and_nothing_else_is_written(self):
+        for method in ("format_disk", "create_partition"):
+            self.ud = FakeUD(self.dir)
+            with mock.patch.object(FakeUD, method, side_effect=UDisksError("mkfs.ext4 missing")):
+                with self.assertRaisesRegex(UDisksError, "mkfs.ext4 missing"):
+                    self.run_job("ext4", self.src)
+            self.assertNotIn("mount", [c[0] for c in self.ud.calls])
+            self.assertFalse(self.mnt.exists())
+            self.assertEqual(0, os.stat(self.dev).st_blocks)
+
+    def test_bad_read_back_is_caught_unless_skipped(self):
+        real = os.fsync
+
+        def spoil(fd):  # the file changes on its way to the drive
+            os.pwrite(fd, b"!", 0)
+            real(fd)
+
+        with mock.patch.object(jobs.os, "fsync", spoil):
+            with self.assertRaisesRegex(rawwrite.RawWriteError, "didn't come back"):
+                self.run_job("ext4", self.src)
+            self.assertEqual("unmount", self.ud.calls[-1][0])
+            self.assertEqual((["b.rom"], False), self.run_job("ext4", self.src, verify=False))
+
+    def test_cancel_leaves_no_thread(self):
+        for fs in ("exfat", "ext4", "ntfs"):
+            for at in ("write", "check"):
+                cancel = threading.Event()
+                before = set(threading.enumerate())
+                with self.assertRaises(rawwrite.Cancelled, msg=(fs, at)):
+                    self.run_job(fs, self.src, cancel=cancel,
+                                 stage=lambda s, d, t, at=at, c=cancel: s == at and d and c.set())
+                self.assertEqual(set(), set(threading.enumerate()) - before)
+                self.assertFalse(self.ud.mounted)
+
+    def test_refused_before_anything_changes(self):
+        big = self.dir / "big.bin"
+        with open(big, "wb") as f:
+            f.truncate(self.SIZE + 1)
+        bad = self.dir / "broken.zip"
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr("a.bin", b"A" * 100)
+        bad.write_bytes(bad.read_bytes().replace(b"A" * 100, b"B" * 100))  # wrong checksum
+        for fs in ("exfat", "ext4", "ntfs"):
+            with self.assertRaisesRegex(ValueError, "don't fit"):
+                self.run_job(fs, big)
+            with self.assertRaisesRegex(OSError, "damaged"):
+                self.run_job(fs, bad)
+        self.assertEqual([], [c for c in self.ud.calls if c[0] in ("format", "create", "mount")])
+        self.assertEqual(0, os.stat(self.dev).st_blocks)
+
+    def test_every_format_refuses_an_internal_drive(self):
+        for fs in ("exfat", "fat32", "ntfs", "ext4"):
+            self.ud = FakeUD(self.dir, system=True)
+            with self.assertRaisesRegex(rawwrite.RawWriteError, "internal", msg=fs):
+                self.run_job(fs, self.src)
+            self.assertEqual([], self.ud.calls)
+
+    def test_a_name_windows_keeps_is_refused_on_ntfs(self):
+        with self.assertRaisesRegex(ValueError, "Windows keeps"):
+            self.run_job("ntfs", self.src, "CON.txt")
+        self.assertEqual([], self.ud.calls)
+
+    def test_ntfs_writes_what_the_plan_says(self):
+        plans = []
+        real = ntfs.plan
+
+        def keep(*a):
+            plans.append(real(*a))
+            return plans[-1]
+
+        stages = []
+        with mock.patch.object(ntfs, "plan", keep):
+            names, ejected = self.run_job("ntfs", self.src, "MSI.ROM",
+                                          stage=lambda s, d, t: stages.append(s))
+        self.assertEqual((["MSI.ROM"], True), (names, ejected))
+        self.assertIn(("poweroff", "/drive"), self.ud.calls)
+        self.assertNotIn("format", [c[0] for c in self.ud.calls])  # raw, not udisks' formatter
+        self.assertTrue({"write", "check", "eject", "done"} <= set(stages))
+        p = plans[-1]
+        with FileDisk(self.dev) as d:
+            for offset, data in p.regions:
+                self.assertEqual(data, d.read(offset // 512, len(data) // 512))
+            (e,) = ntfs.read_volume(d)
+            self.assertEqual(("MSI.ROM", len(self.data)), (e.name, e.size))
+            self.assertEqual(self.data, d.read(e.offset // 512, -(-e.size // 512))[: e.size])
+
+    def test_empty_ntfs(self):
+        self.assertEqual(([], True), self.run_job("ntfs"))
+        with FileDisk(self.dev) as d:
+            self.assertEqual([], ntfs.read_volume(d))
+
+
+class FormatCli(Base):
+    def call(self, *extra):
+        env = {"XDG_CONFIG_HOME": str(self.dir)}
+        args = ["format", "--device", "/dev/sdz", "--yes", *extra]
+        with mock.patch.dict(os.environ, env), mock.patch.object(jobs, "format_drive") as job, \
+                mock.patch.object(cli, "list_drives", return_value=[self.drive]):
+            job.return_value = ([], True)
+            return cli.main(args), job
+
+    def test_every_fs_with_and_without_a_file(self):
+        src = self.dir / "b.rom"
+        src.write_bytes(b"x" * 100)
+        for fs in ("exfat", "fat32", "ntfs", "ext4"):
+            with mock.patch.object(jobs, "format_files") as check:  # the 64 MB stick is small for FAT32
+                code, job = self.call("--fs", fs)
+                self.assertEqual((0, (self.drive, fs, None, None)), (code, job.call_args.args[:4]))
+                code, job = self.call("--fs", fs, "--file", str(src), "--name", "MSI.ROM")
+                self.assertEqual((0, (self.drive, fs, src, "MSI.ROM")), (code, job.call_args.args[:4]))
+                self.assertEqual((self.drive, fs, src, "MSI.ROM"), check.call_args.args)
+
+    def test_default_and_short_form(self):
+        with mock.patch.object(jobs, "format_files"):
+            self.assertEqual("exfat", self.call()[1].call_args.args[1])
+            self.assertEqual("fat32", self.call("--fat32")[1].call_args.args[1])
+            for bad in (("--fs", "ntfs", "--fat32"), ("--fs", "zfs")):
+                with self.assertRaises(SystemExit):
+                    self.call(*bad)
+            self.assertEqual(1, self.call("--name", "a")[0])
 
 
 class VentoyJobs(Base):

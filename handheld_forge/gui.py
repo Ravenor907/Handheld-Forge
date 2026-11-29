@@ -723,8 +723,8 @@ class StorageLine(QWidget):
 # ---------------------------------------------------------------- worker
 
 SYSTEM, FILE, VENTOY, FORMAT = "system", "file", "ventoy", "format"
-IMPORT, TEST, CHECK, FAT32 = "import", "test", "check", "fat32"
-RAW_JOBS = {FILE, VENTOY, TEST, CHECK, FAT32}
+IMPORT, TEST, CHECK = "import", "test", "check"
+RAW_JOBS = {FILE, VENTOY, TEST, CHECK}
 
 
 def ventoy_steps(secure_boot: bool) -> list[str]:
@@ -786,16 +786,14 @@ class Worker(QObject):
                 lg(n)
             return version
         if self.job == FORMAT:
-            return jobs.format_drive(self.drive, st, lg, c)
+            return jobs.format_drive(self.drive, self.args["fs"], self.args["path"], self.args["name"],
+                                     st, lg, c, verify=s.verify)
         if self.job == IMPORT:
             return jobs.import_images(self.drive, self.args["plans"], st, lg, c, verify=s.verify)
         if self.job == TEST:
             return jobs.test_drive(self.drive, st, lg, c)
         if self.job == CHECK:
             return jobs.check_drive(self.drive, self.args["image"], st, lg, c)
-        if self.job == FAT32:
-            return jobs.bios_drive(self.drive, self.args["path"], self.args["name"], st, lg, c,
-                                   verify=s.verify)
         raise ValueError(self.job)
 
     def run(self) -> None:
@@ -812,7 +810,7 @@ class Worker(QObject):
                 msg = "Stopped. Nothing on the drive was changed."
             elif self.job == IMPORT:
                 msg = "Stopped. Images that finished copying are on the drive; the one in progress isn't."
-            elif self.job == FAT32:
+            elif self.job == FORMAT:
                 msg = "Stopped. The drive may be unfinished, so format it again before using it."
             else:
                 msg = "Stopped. The drive is unfinished, so create it again before booting from it."
@@ -872,7 +870,7 @@ class MainWindow(QMainWindow):
         self.ventoy_paths: set[str] = set()
         self.own_file: jobs.OwnFile | None = None
         self.picked: list[jobs.ImportPlan] = []
-        # The file to put on a FAT32 drive: (path, whether it's a single file), or None.
+        # The file to put on the formatted drive: (path, whether it's a single file), or None.
         self._fat_file: tuple[Path, bool] | None = None
         self.ventoy_info: jobs.VentoyInfo | None = None
         self.secure_boot = True
@@ -966,7 +964,7 @@ class MainWindow(QMainWindow):
         row.setSpacing(12)
         self.ventoy_tile = Tile("Ventoy", "Multi-boot: many images, one drive", two_lines=True)
         self.ventoy_tile.setProperty("tool", VENTOY)
-        self.format_tile = Tile("Format drive", "Empty drive: exFAT or FAT32", two_lines=True)
+        self.format_tile = Tile("Format drive", "Empty drive: exFAT, FAT32, NTFS or ext4", two_lines=True)
         self.format_tile.setProperty("tool", FORMAT)
         for t in (self.ventoy_tile, self.format_tile):
             self.os_group.addButton(t)
@@ -1088,21 +1086,25 @@ class MainWindow(QMainWindow):
         self.sb_text = label("", "hint")
         sb.addWidget(self.sb_text)
         lay.addWidget(self.sb_box)
-        # Format drive: exFAT or FAT32, and with FAT32 a file to put on it.
+        # Format drive: the file system, and a file to put on it.
         self.fmt_box = QWidget()
         fm = QVBoxLayout(self.fmt_box)
         fm.setContentsMargins(0, 0, 0, 10)
         fm.addWidget(label("Format as", "brand"))
-        row = QHBoxLayout()
-        row.setSpacing(12)
+        self.fmt_grid = QGridLayout()
+        self.fmt_grid.setSpacing(12)
         self.fmt_group = QButtonGroup(self)
         self.fat_exfat = Tile("exFAT", "Big files, most devices", two_lines=True)
         self.fat_fat32 = Tile("FAT32", "BIOS updates, older devices", two_lines=True)
-        for t in (self.fat_exfat, self.fat_fat32):
+        self.fat_ntfs = Tile("NTFS", "Windows PCs", two_lines=True)
+        self.fat_ext4 = Tile("ext4", "Linux PCs", two_lines=True)
+        self.fs_tiles = {"exfat": self.fat_exfat, "fat32": self.fat_fat32,
+                         "ntfs": self.fat_ntfs, "ext4": self.fat_ext4}
+        for i, t in enumerate(self.fs_tiles.values()):
             self.fmt_group.addButton(t)
-            row.addWidget(t)
-            t.clicked.connect(self._render_format)
-        fm.addLayout(row)
+            self.fmt_grid.addWidget(t, i // 2, i % 2)
+            t.clicked.connect(self._pick_format)
+        fm.addLayout(self.fmt_grid)
         self.file_box = QWidget()
         fb = QVBoxLayout(self.file_box)
         fb.setContentsMargins(0, 6, 0, 0)
@@ -1122,14 +1124,15 @@ class MainWindow(QMainWindow):
         fb.addWidget(self.file_error)
         fm.addWidget(self.file_box)
         lay.addWidget(self.fmt_box)
-        # What a single file is called on the FAT32 drive.
+        # What a single file is called on the drive.
         self.bios_name_box = QWidget()
         nb = QVBoxLayout(self.bios_name_box)
         nb.setContentsMargins(0, 0, 0, 10)
         nb.addWidget(label("Name on the drive", "brand"))
         self.bios_name = QLineEdit()
         nb.addWidget(self.bios_name)
-        nb.addWidget(label("A BIOS flash button needs the exact name the board's manual gives.", "small"))
+        self.bios_hint = label("A BIOS flash button needs the exact name the board's manual gives.", "small")
+        nb.addWidget(self.bios_hint)
         self.bios_name_box.setVisible(False)
         lay.addWidget(self.bios_name_box)
         self.keep_switch = Switch()
@@ -1554,38 +1557,54 @@ class MainWindow(QMainWindow):
             self.fat_exfat.setChecked(True)
             self._remove_fat_file()
 
+    def _fs(self) -> str:
+        return next(fs for fs, t in self.fs_tiles.items() if t.isChecked())
+
+    def _pick_format(self) -> None:
+        """A chosen file is checked again for the new format; one it can't hold is dropped."""
+        if self._fat_file:
+            name = self.bios_name.text()
+            self.set_fat_file(self._fat_file[0])
+            self.bios_name.setText(name)
+        else:
+            self._remove_fat_file()
+
     def _render_format(self) -> None:
         """The Format drive part of the confirm screen, for the picked file system and file."""
-        fat = self.fat_fat32.isChecked()
+        fs = self._fs()
         picked = self._fat_file
-        self.file_box.setVisible(fat)
         self.remove_file_btn.setVisible(picked is not None)
         self.file_what.setVisible(bool(self.file_what.text()))
         self.file_error.setVisible(bool(self.file_error.text()))
-        self.bios_name_box.setVisible(fat and picked is not None and picked[1])
-        self.confirm_text.setText(
-            "Everything on it will be erased. It gets one FAT32 partition of just under 32 GB at most "
-            "(any space beyond that is left unformatted)." if fat else
-            "Everything on it will be erased, leaving one empty exFAT drive named USB DRIVE that "
-            "works on Windows, Mac, Linux and SteamOS.")
+        self.bios_name_box.setVisible(picked is not None and picked[1])
+        self.bios_hint.setVisible(fs == "fat32")
+        self.confirm_text.setText("Everything on it will be erased" + {
+            "exfat": ", leaving one exFAT drive named USB DRIVE that works on Windows, Mac, Linux "
+                     "and SteamOS.",
+            "fat32": ". It gets one FAT32 partition of just under 32 GB at most (any space beyond "
+                     "that is left unformatted).",
+            "ntfs": ", leaving one NTFS drive named USB DRIVE for Windows PCs.",
+            "ext4": ", leaving one ext4 drive named USB DRIVE for Linux PCs.",
+        }[fs])
+        raw = fs in jobs.RAW_FORMATS
         self.confirm_warning.setText("Linux will ask for your password once, when writing starts. "
-                                     "Nothing else needs it." if fat else "")
-        self.confirm_warning.setVisible(fat)
+                                     "Nothing else needs it." if raw else "")
+        self.confirm_warning.setVisible(raw)
 
     def _choose_fat_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Pick the BIOS file or the maker's zip", str(Path.home()), "All files (*)")
+            self, "Pick a file for the drive (a zip is unpacked)", str(Path.home()), "All files (*)")
         if path:
             self.set_fat_file(Path(path))
 
     def set_fat_file(self, path: Path) -> None:
-        """What goes on the FAT32 drive, or why this file can't be used."""
+        """What goes on the drive, or why this file can't be used."""
         drive = self._drive()
         if drive is None:
             return
         self._fat_file = None
         try:
-            files, _ = jobs.bios_files(drive, path)
+            files, _ = jobs.format_files(drive, self._fs(), path)
             with open(path, "rb") as f:
                 single = f.read(4) != b"PK\x03\x04"
         except (OSError, ValueError) as e:
@@ -1675,12 +1694,10 @@ class MainWindow(QMainWindow):
         elif choice == VENTOY:
             self._run(VENTOY, None, drive, f"Installing Ventoy on {drive.model}",
                       secure_boot=self.secure_boot)
-        elif self.fat_fat32.isChecked():
+        else:
             path, single = self._fat_file or (None, False)
             name = (self.bios_name.text().strip() or None) if single else None
-            self._run(FAT32, None, drive, f"Formatting {drive.model}", path=path, name=name)
-        else:
-            self._run(FORMAT, None, drive, f"Formatting {drive.model}")
+            self._run(FORMAT, None, drive, f"Formatting {drive.model}", fs=self._fs(), path=path, name=name)
 
     def _run(self, job: str, distro: Distro | None, drive: Drive, title: str, **args) -> None:
         self.log_view.clear()
@@ -1752,7 +1769,8 @@ class MainWindow(QMainWindow):
         w = self.worker
         job = getattr(w, "job", SYSTEM)
         distro = w.distro if w else None
-        password = job in RAW_JOBS or bool(distro and distro.needs_password)
+        raw_format = job == FORMAT and w.args.get("fs") in jobs.RAW_FORMATS
+        password = job in RAW_JOBS or raw_format or bool(distro and distro.needs_password)
         name = distro.name if distro else "Ventoy" if job == VENTOY else ""
         headline, detail = describe(
             stage, done, total, self.progress.elapsed, needs_password=password, name=name,
@@ -1762,7 +1780,7 @@ class MainWindow(QMainWindow):
         if job == TEST:
             headline = headline.replace("Writing the image to the drive", "Writing test data")
             headline = headline.replace("Reading the drive back to confirm", "Reading the test data back")
-        if job == FAT32:
+        if job == FORMAT:
             headline = headline.replace("Writing the image to the drive",
                                         "Copying the files to the drive" if w.args.get("path") else
                                         "Formatting the drive")
@@ -1820,22 +1838,21 @@ class MainWindow(QMainWindow):
                 self.result_after.setText("Plug the drive into your handheld, start it from USB and pick one "
                                           "from Ventoy's menu.")
                 self.result_after.setVisible(True)
-            elif job == FAT32:
+            elif job == FORMAT:
                 self.result_title.setText("Drive formatted")
-                names, ejected = result
+                fs = args.get("fs", "exfat")
+                names, ejected = result or ([], False)
                 unplug = ("It's safe to unplug." if ejected
                           else "Eject it in the file manager before you unplug it.")
+                if not names and fs not in jobs.RAW_FORMATS:  # made by the system, left plugged in
+                    unplug = "Unplug it and plug it back in to use it for files."
                 holds = (f"{drive.model} now holds {', '.join(names)}." if names
-                         else f"{drive.model} is now one empty FAT32 drive.")
+                         else f"{drive.model} is now one empty {jobs.FS_NAMES[fs]} drive.")
                 self.result_text.setText(f"{holds} {unplug}")
-                if names:
+                if names and fs == "fat32":
                     self.result_after.setText("A BIOS flash button needs the exact name the board's manual "
                                               "gives (for example MSI.ROM or GIGABYTE.bin).")
                     self.result_after.setVisible(True)
-            elif job == FORMAT:
-                self.result_title.setText("Drive formatted")
-                self.result_text.setText(f"{drive.model} is now one empty exFAT drive named USB DRIVE. "
-                                         "Unplug it and plug it back in to use it for files.")
             elif job == VENTOY:
                 sb = args.get("secure_boot", True)
                 self.result_title.setText("Ventoy is installed")

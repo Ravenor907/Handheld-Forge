@@ -3,14 +3,16 @@ image file, Format drive, Ventoy (install, add images, starts on its own, remove
 tools (drive test, drive check). Same jobs, wording and checks as the Android app.
 
 Two ways in. Jobs that rewrite the whole drive (Ventoy install, your own file, the drive test,
-checking a drive, Format as FAT32, and Format as
+checking a drive, Format as FAT32 or NTFS, and Format as
 exFAT when udisks can't) open it through udisks, which shows the
 desktop's password window once. Jobs on Ventoy's files mount its exFAT partition through udisks
 like a file manager does, with no password, and read each file back from the drive, not memory.
+Format drive as exFAT or ext4 goes through udisks the same way, its file included.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import lzma
@@ -23,11 +25,12 @@ import zipfile
 import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
-from . import drivetest, exfat, fat32, rawwrite, ventoy, ventoy_config
+from . import drivetest, exfat, fat32, ntfs, rawwrite, ventoy, ventoy_config
 from .blockdev import FdDisk, cancelled
 from .download import cache_dir
 from .drives import Drive
@@ -42,6 +45,9 @@ CHUNK = 4 << 20
 BOOTABLE = {"iso", "img", "wim", "vhd", "vhdx", "efi", "vtoy"}  # what Ventoy lists in its menu
 PACKED = {"xz", "gz", "bz2", "zip"}
 DOS_TYPE_EXFAT = "0x07"
+DOS_TYPE_LINUX = "0x83"
+FS_NAMES = {"exfat": "exFAT", "fat32": "FAT32", "ntfs": "NTFS", "ext4": "ext4"}
+RAW_FORMATS = ("fat32", "ntfs")  # written by the app itself, so Linux asks for the password
 # What a damaged compressed file raises while it's opened or unpacked.
 _DAMAGED = (OSError, EOFError, ValueError, zlib.error, lzma.LZMAError, zipfile.BadZipFile)
 _BAD_NAME = re.compile(r'[\x00-\x1f"*/:<>?\\|]')
@@ -130,16 +136,72 @@ def write_own_file(
 # ------------------------------------------------------------------ format
 
 
+def _drive_names(files, fs: str) -> tuple[list[fat32.Placed], list[str]]:
+    """(files to copy, names left out) for a mounted exFAT or ext4 drive, named as on FAT32."""
+    kept, skipped, seen = [], [], set()
+    for i, (name, size) in enumerate(files):
+        name = fat32._clean(name)
+        if fat32._key(name) in seen:
+            skipped.append(name)
+            continue
+        if len(name.encode("utf-8")) > 255 if fs == "ext4" else len(name.encode("utf-16-le")) > 510:
+            raise ValueError(f"The name {name[:40]}... is too long.")
+        seen.add(fat32._key(name))
+        kept.append(fat32.Placed(i, name, size, 0))
+    return kept, skipped
+
+
+def _ntfs_plan(files, sector: int, blocks: int) -> ntfs.Plan:
+    volume_id = int.from_bytes(os.urandom(8), "little")
+    return ntfs.plan(blocks * sector, sector, files, volume_id, datetime.now(timezone.utc))
+
+
+def format_files(drive: Drive, fs: str, path: Path | None, name: str | None = None):
+    """What would go on the formatted drive: ((name, size) list, one opener per file), both empty
+    with no file. Refuses a file that can't be used or doesn't fit, without touching the drive."""
+    if fs == "fat32":
+        return bios_files(drive, path, name)
+    files, sources = ([], []) if path is None else fat32.sources_for(path, name)
+    if fs == "ntfs":
+        p = _ntfs_plan(files, 512, drive.size // 512)  # planned again with the real sector size
+        if files and not p.files:
+            raise ValueError("Windows keeps that name for itself. Give the file another name.")
+    else:
+        _drive_names(files, fs)
+        if sum(size for _, size in files) > drive.size:
+            raise ValueError(fat32.NO_FIT)
+    return files, sources
+
+
 def format_drive(
     drive: Drive,
+    fs: str = "exfat",
+    path: Path | None = None,
+    name: str | None = None,
     stage: StageFn = _noop,
     log: LogFn = print,
     cancel: threading.Event | None = None,
     udisks: UDisks | None = None,
+    verify: bool = True,
     **open_kw,
-) -> None:
-    """One exFAT partition labeled USB DRIVE across the whole drive. udisks does it with no
-    password when exFAT tools are installed; otherwise the app formats it itself (password)."""
+) -> tuple[list[str], bool]:
+    """Format drive: one partition of the picked file system, empty, or holding a file (under
+    `name`) or everything in a zip. Returns the names on the drive, and whether it was ejected
+    (only then is it safe to unplug)."""
+    if fs == "fat32":
+        return bios_drive(drive, path, name, stage, log, cancel, udisks, verify, **open_kw)
+    if fs == "ntfs":
+        log_drive(drive, log)
+        files, sources = format_files(drive, fs, path, name)
+        return _raw_format(drive, lambda sector, blocks: _ntfs_plan(files, sector, blocks), ntfs.write,
+                           sources, stage, log, cancel, udisks, verify, **open_kw)
+    return _format_udisks(drive, fs, path, name, stage, log, cancel, udisks, verify, **open_kw)
+
+
+def _format_udisks(drive, fs, path, name, stage, log, cancel, udisks, verify, **open_kw):
+    """exFAT or ext4, labeled USB DRIVE, across the whole drive. udisks does it with no password;
+    if it can't make exFAT, the app formats it itself (password). A file is copied onto the
+    mounted partition, read back, and the partition unmounted."""
     ud = udisks or UDisks()
     log_drive(drive, log)
     if drive.size > exfat.MBR_MAX_SECTORS * 512:
@@ -147,7 +209,14 @@ def format_drive(
     block = object_path_for(drive.name)
     if ud.is_system_device(block):
         raise RawWriteError("Your system marks this drive as internal. Refusing to touch it.")
+    files, sources = format_files(drive, fs, path, name)
+    kept, skipped = _drive_names(files, fs)
     stage("prepare", 0, 0)
+    for f in kept:  # read to the end first, so a damaged zip can't cost the drive its contents
+        with closing(fat32._pieces(f, sources[f.source], cancel)) as pieces:
+            for _ in pieces:
+                pass
+    label = exfat.PLAIN_LABEL
     try:
         for part in drive.partitions:
             ud.unmount(object_path_for(part))
@@ -156,23 +225,117 @@ def format_drive(
         stage("write", 0, 0)
         log("Creating a fresh partition table")
         ud.format_disk(block, "dos")
-        log(f'Formatting exFAT, label "{exfat.PLAIN_LABEL}"')
-        ud.create_partition(block, 1 << 20, 0, DOS_TYPE_EXFAT, "", "exfat", {"label": exfat.PLAIN_LABEL})
-        log("Done: one exFAT partition")
+        log(f'Formatting {FS_NAMES[fs]}, label "{label}"')
+        if fs == "ext4":  # take-ownership: the person owns the top folder, not root
+            part = ud.create_partition(block, 1 << 20, 0, DOS_TYPE_LINUX, "", "ext4",
+                                       {"label": label, "take-ownership": True})
+        else:
+            part = ud.create_partition(block, 1 << 20, 0, DOS_TYPE_EXFAT, "", "exfat", {"label": label})
     except UDisksError as e:
         if cancelled(cancel):
             raise Cancelled() from None
+        if fs != "exfat":
+            raise
         log(f"The system couldn't format it ({e}); formatting it here instead")
 
         def work(fd: int) -> None:
             dev = FdDisk(fd, drive.path)
             try:
-                exfat.plain_format(dev, exfat.PLAIN_LABEL, stage, log, cancel)
+                exfat.plain_format(dev, label, stage, log, cancel)
             finally:
                 dev.close()
 
         rawwrite.with_drive(drive, work, stage, log, cancel, ud, eject=False, **open_kw)
+        part = object_path_for(drive.name + ("p1" if drive.name[-1].isdigit() else "1"))
+    log(f"Done: one {FS_NAMES[fs]} partition")
+    if cancelled(cancel):
+        raise Cancelled()
+    if kept:
+        for left_out in skipped:
+            log(f"Left out {left_out}: another file already has that name")
+        mp = _mount_new(ud, part, cancel)
+        try:
+            _put_files(mp, kept, sources, stage, log, cancel, verify)
+        finally:
+            try:
+                ud.unmount(part)
+            except UDisksError as e:
+                log(f"Couldn't unmount the drive ({e}). Eject it from the file manager before unplugging it.")
     stage("done", 1, 1)
+    return [f.name for f in kept], False
+
+
+def _mount_new(ud: UDisks, block: str, cancel) -> Path:
+    """Mounts a partition made a moment ago; the system may need a few seconds to notice it."""
+    for attempt in range(20):
+        try:
+            return Path(ud.mount(block))
+        except UDisksError:
+            if attempt == 19:
+                raise
+        if cancelled(cancel):
+            raise Cancelled()
+        time.sleep(0.5)
+
+
+def _put_files(mp: Path, kept, sources, stage, log, cancel, verify) -> None:
+    total = sum(f.size for f in kept)
+    done = 0
+    digests = []
+    stage("write", 0, total)
+    for f in kept:
+        log(f"Copying {f.name}")
+        digest = hashlib.sha256()
+        try:
+            with (mp / f.name).open("wb") as out, \
+                    closing(fat32._pieces(f, sources[f.source], cancel)) as pieces:
+                for piece in pieces:
+                    digest.update(piece)
+                    out.write(piece)
+                    done += len(piece)
+                    stage("write", done, total)
+                out.flush()
+                os.fsync(out.fileno())
+        except OSError as e:
+            if e.errno == errno.ENOSPC:
+                raise RawWriteError(fat32.NO_FIT) from None
+            raise RawWriteError(f"Couldn't copy {f.name}: {e}") from None
+        digests.append(digest.hexdigest())
+        if cancelled(cancel):
+            raise Cancelled()
+    os.sync()
+    if not verify:
+        log("Skipped reading the files back (Labs setting)")
+        return
+    log("Reading back")
+    checked = 0
+    stage("check", 0, total)
+    for f, want in zip(kept, digests, strict=True):
+        _read_back(mp / f.name, f.size, want, stage, checked, total, cancel)
+        checked += f.size
+        if cancelled(cancel):
+            raise Cancelled()
+
+
+def _raw_format(drive, plan, write, sources, stage, log, cancel, udisks, verify, **open_kw):
+    """Opens the whole drive (one password prompt), writes the planned file system and its files,
+    reads them back and ejects. `plan(sector, blocks)` says where every byte goes."""
+
+    def work(fd: int) -> list[str]:
+        dev = FdDisk(fd, drive.path)
+        try:
+            p = plan(dev.block_size, dev.block_count)
+            stage("write", 0, 0)  # the files are read through first; no password is awaited now
+            write(dev, p, sources, stage, log, cancel, verify)
+            return [f.name for f in p.files]
+        finally:
+            dev.close()
+
+    names = rawwrite.with_drive(drive, work, stage, log, cancel, udisks, eject=False, **open_kw)
+    stage("eject", 0, 0)
+    ejected = eject(drive, log, udisks)
+    stage("done", 1, 1)
+    return names, ejected
 
 
 # ------------------------------------------------------------------ Ventoy install
@@ -737,19 +900,5 @@ def bios_drive(
     whether the eject worked (only then is it safe to unplug)."""
     log_drive(drive, log)
     files, sources = bios_files(drive, path, name)
-
-    def work(fd: int) -> list[str]:
-        dev = FdDisk(fd, drive.path)
-        try:
-            p = _bios_plan(files, dev.block_size, dev.block_count)
-            stage("write", 0, 0)  # the files are read through first; no password is awaited now
-            fat32.write(dev, p, sources, stage, log, cancel, verify)
-            return [f.name for f in p.files]
-        finally:
-            dev.close()
-
-    names = rawwrite.with_drive(drive, work, stage, log, cancel, udisks, eject=False, **open_kw)
-    stage("eject", 0, 0)
-    ejected = eject(drive, log, udisks)
-    stage("done", 1, 1)
-    return names, ejected
+    return _raw_format(drive, lambda sector, blocks: _bios_plan(files, sector, blocks), fat32.write,
+                       sources, stage, log, cancel, udisks, verify, **open_kw)
