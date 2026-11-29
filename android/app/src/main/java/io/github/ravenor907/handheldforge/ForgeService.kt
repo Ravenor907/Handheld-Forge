@@ -19,7 +19,6 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import io.github.ravenor907.handheldforge.core.Catalog
 import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.CorruptImageException
 import io.github.ravenor907.handheldforge.core.Distro
@@ -659,15 +658,13 @@ class ForgeService : Service() {
             ContextCompat.startForegroundService(context, i)
         }
 
-        private fun catalogText(context: Context) = context.assets.open("distros.json").bufferedReader().use { it.readText() }
-
         /** The regular systems, then any experimental ones (hidden until unlocked; see [Labs]). */
         fun catalog(context: Context): List<Distro> {
-            val main = Catalog.parse(catalogText(context))
-            return main + Labs.catalog(context, main.map { it.id }.toSet())
+            val lists = CatalogStore.lists(context)
+            return lists.main + Labs.mark(lists.labs, lists.main.map { it.id }.toSet())
         }
 
-        fun bootMenu(context: Context): List<String> = Catalog.bootMenu(catalogText(context))
+        fun bootMenu(context: Context): List<String> = CatalogStore.lists(context).bootMenu
 
         fun isoDir(context: Context): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "iso")
     }

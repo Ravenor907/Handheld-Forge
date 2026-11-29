@@ -189,12 +189,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         sticks = UsbSticks(this)
         receiver = sticks.registerPermissionReceiver { permissionTick.value++ }
+        // A fresh start picks up the list fetched last time, even if Android kept the app in memory.
+        if (savedInstanceState == null) CatalogStore.reload()
         val catalog = ForgeService.catalog(this)
         bootMenu = ForgeService.bootMenu(this)
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val demo = if (debuggable) intent.getStringExtra("demo") else null
         labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "done-test", "crowded")
-        if (demo != null) startDemo(demo, catalog) else Storage.cleanOnStart(this)
+        if (demo != null) startDemo(demo, catalog) else {
+            Storage.cleanOnStart(this)
+            CatalogStore.refreshInBackground(this)
+        }
         setContent { App(catalog, demo) }
     }
 

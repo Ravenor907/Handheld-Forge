@@ -1,0 +1,179 @@
+package io.github.ravenor907.handheldforge.core
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+
+/**
+ * The list of systems, fetched from the repo on GitHub so a changed address or a new system needs no
+ * app update. A fetched list is checked entry by entry against the built-in one before it is used;
+ * the rules are in docs/designs/briefs/catalog-refresh-spec.md and the desktop app follows them too.
+ */
+class CatalogRefresh(
+    /** Where the saved copies live. */
+    private val dir: File,
+    private val appVersion: Long,
+    private val builtInMain: String,
+    private val builtInLabs: String?,
+    /** The key files shipped inside the app, as "keys/<name>.pub". */
+    private val keys: Set<String>,
+    private val userAgent: String,
+    private val baseUrl: String = BASE_URL,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val timeoutMs: Int = 10_000,
+    private val log: LogFn = {},
+) {
+    data class Lists(val main: List<Distro>, val labs: List<Distro>, val bootMenu: List<String>)
+
+    private val shippedMain = Catalog.parse(builtInMain)
+    private val shippedLabs = builtInLabs?.let { runCatching { Catalog.parse(it) }.getOrNull() }.orEmpty()
+
+    /** What every fetched entry is held against: both built-in lists, so no id escapes by moving file. */
+    private val known = (shippedLabs + shippedMain).associateBy { it.id }
+
+    /** The saved copies where they are still good, else the built-in lists. Never touches the network. */
+    fun load(): Lists {
+        val main = saved(MAIN)?.let { check(it.text, shippedMain) }
+        val labs = saved(LABS)?.let { check(it.text, shippedLabs) }
+        return Lists(
+            main?.first ?: shippedMain,
+            labs?.first ?: shippedLabs,
+            main?.second ?: Catalog.bootMenu(builtInMain),
+        )
+    }
+
+    /** Fetches only when the last successful fetch is more than a day old. Blocking. */
+    fun refreshIfDue(): Boolean {
+        val last = saved(MAIN)?.fetchedAt
+        // A time in the future means the clock was set back: don't wait for it to catch up.
+        return (last == null || now() - last !in 0..DAY_MS) && fetch()
+    }
+
+    /** Fetches, checks and saves. True when the main list was good and is saved. Blocking. */
+    fun fetch(): Boolean = fetchOne(MAIN, shippedMain).also { if (it) fetchOne(LABS, shippedLabs) }
+
+    private fun fetchOne(name: String, builtIn: List<Distro>): Boolean = try {
+        val text = download("$baseUrl/$name")
+        if (check(text, builtIn) == null) throw IOException("not a usable list")
+        save(name, text)
+        true
+    } catch (e: Exception) {
+        log("Couldn't refresh $name: ${e.message}")
+        false
+    }
+
+    private fun download(url: String): String {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        val c = URI(url).toURL().openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs
+            c.instanceFollowRedirects = false // nothing but the two files above is fetched
+            c.setRequestProperty("User-Agent", userAgent)
+            if (c.responseCode != 200) throw HttpStatus(c.responseCode)
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            c.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > CAP) throw IOException("larger than $CAP bytes")
+                    if (System.nanoTime() > deadline) throw IOException("timed out")
+                }
+            }
+            return out.toString("UTF-8")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** The first line is "<app version> <time fetched>", then the list as fetched. */
+    private class Saved(val fetchedAt: Long, val text: String)
+
+    private fun saved(name: String): Saved? = runCatching {
+        val all = File(dir, name).readText()
+        val (version, time) = all.substringBefore('\n').split(' ')
+        if (version.toLong() != appVersion) null else Saved(time.toLong(), all.substringAfter('\n'))
+    }.getOrNull()
+
+    private fun save(name: String, text: String) {
+        dir.mkdirs()
+        val tmp = File.createTempFile(name, ".tmp", dir)
+        try {
+            tmp.writeText("$appVersion ${now()}\n$text")
+            if (!tmp.renameTo(File(dir, name))) throw IOException("couldn't save")
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
+     * The usable entries and the boot menu lines (null if the file has none), or null for a file to
+     * throw away. A dropped entry with a built-in id is replaced by the built-in one.
+     */
+    private fun check(text: String, builtIn: List<Distro>): Pair<List<Distro>, List<String>?>? = runCatching {
+        val root = Json.parse(text) as Map<*, *>
+        require(root["schema"] == 1L)
+        val seen = HashSet<String>()
+        var usable = false
+        val list = (root["distros"] as List<*>).mapNotNull { raw ->
+            val id = (raw as? Map<*, *>)?.get("id") as? String
+            if (id == null || !seen.add(id)) return@mapNotNull null
+            val entry = runCatching { entry(raw) }.getOrNull()
+            if (entry?.enabled == true) usable = true
+            entry ?: builtIn.firstOrNull { it.id == id }
+        }
+        if (!usable) null else list to (root["boot_menu"] as? List<*>)?.let { strings(it) }
+    }.getOrNull()
+
+    private fun strings(list: List<*>): List<String>? = list.filterIsInstance<String>().takeIf { it.size == list.size }
+
+    /** One fetched entry, or null (or an exception) when it must be dropped. */
+    private fun entry(raw: Map<*, *>): Distro? {
+        // The built-in loader's own checks, on a list holding just this entry.
+        val d = Catalog.parse("""{"schema":1,"distros":[${encode(raw)}]}""").single()
+        val steps = raw["install_steps"] as? List<*>
+        if (steps != null && strings(steps) == null) return null
+        val key = d.publicKey
+        if (key != null && (!KEY.matches(key) || key !in keys)) return null
+        val old = known[d.id] ?: return d
+        if (old.images.firstOrNull()?.requireSignature == true) {
+            if (d.publicKey != old.publicKey) return null
+            if (d.images.withIndex().any { (i, img) -> !img.requireSignature && old.images.getOrNull(i)?.requireSignature != false }) return null
+        }
+        if (d.images.zip(old.images).any { (new, was) -> new.checksumUrl == null && was.checksumUrl != null }) return null
+        val hosts = old.images.flatMap { listOfNotNull(it.isoUrl, it.checksumUrl, it.latestPage) }.map(::host).toSet()
+        if (d.images.flatMap { listOfNotNull(it.isoUrl, it.checksumUrl) }.any { host(it) !in hosts }) return null
+        return d
+    }
+
+    private fun host(url: String): String = URI(url).host!!.lowercase()
+
+    /** Writes back what [Json] read. */
+    private fun encode(v: Any?): String = when (v) {
+        is String -> buildString {
+            append('"')
+            for (c in v) {
+                if (c == '"' || c == '\\') append('\\').append(c)
+                else if (c < ' ') append("\\u%04x".format(c.code))
+                else append(c)
+            }
+            append('"')
+        }
+        is Map<*, *> -> v.entries.joinToString(",", "{", "}") { encode(it.key) + ":" + encode(it.value) }
+        is List<*> -> v.joinToString(",", "[", "]") { encode(it) }
+        else -> v.toString()
+    }
+
+    companion object {
+        const val BASE_URL = "https://raw.githubusercontent.com/Ravenor907/Handheld-Forge/main/handheld_forge"
+        private const val MAIN = "distros.json"
+        private const val LABS = "labs.json"
+        private const val CAP = 256 * 1024
+        private const val DAY_MS = 24 * 60 * 60 * 1000L
+        private val KEY = Regex("keys/[A-Za-z0-9_-]+\\.pub")
+    }
+}
