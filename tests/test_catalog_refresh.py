@@ -524,7 +524,7 @@ class BuiltInRuleTests(Base):
     def test_file_names(self):
         for name in ("..", ".hidden", "", "images.txt", "Images.TXT", "a%2fb.iso", "x.iso?y",
                      "a" * 201, "bazzite.iso.verified", "X.ISO.VERIFIED", "x.iso.part",
-                     "x.iso.part.expected", "x.tmp"):  # the last five: the image store's own endings
+                     "x.iso.part.expected", "x.tmp", "ventoy", "Ventoy"):  # most are the store's own
             bad = new_system("bad")
             bad["images"][0]["iso_url"] = "https://new.example/" + name
             self.assertEqual(["companion"], [d.id for d in self.fetched(bad).main], name)
