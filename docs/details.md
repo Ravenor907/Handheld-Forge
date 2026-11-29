@@ -11,7 +11,7 @@ Pick a system, pick a USB drive, press **Create boot drive**. No terminal, no pa
 | SteamOS (Steam Deck recovery image) | Ready (asks for your password once) | Ready |
 | CachyOS Handheld | Ready (asks for your password once) | Ready |
 | Your own file, Ventoy, Format drive | Ready | Ready |
-| Labs: Batocera, SystemRescue, drive test, check a drive | Ready | Ready |
+| Labs: Batocera, SystemRescue, BIOS update drive, drive test, check a drive | Ready | Ready |
 
 Both apps work the same way: a short "Before you start" check (battery, internet, metered connection) and a tick box to leave it alone, a reminder while it works, Stop asks before stopping, downloads resume through dropped connections, and when the drive is ready they show how to open the boot menu and get through that system's installer.
 
@@ -43,7 +43,8 @@ The desktop app has everything the Android app has (see [Android](#android) for 
 
 - **Your own file**, **Ventoy** (with the Secure Boot choice) and **Format drive** are tiles under the systems. A drive with Ventoy on it says so, and **Add images** opens its files: pick images, mark one to start on its own, remove one.
 - **Password.** Anything that rewrites the whole drive (your own file, installing Ventoy, the drive test, checking a drive) asks for your password once, like SteamOS. Adding images, starting on its own and removing go through the desktop's own mount of the drive, with no password, and each image is read back from the drive (not from memory) after copying. Format drive uses the system's exFAT tools with no password, and falls back to the app's own formatter (one password) if they're missing.
-- **Labs.** Tap the version number at the top right 10 times; the arrow next to it opens the app menu. Labs shows Batocera, SystemRescue and a **Labs** button with the same two settings and two tools as on Android. The settings live in `~/.config/handheld-forge/settings.json`; **Turn off Labs** in the app menu hides it all again.
+- **Labs.** Tap the version number at the top right 10 times; the arrow next to it opens the app menu. Labs shows Batocera, SystemRescue and a **Labs** button with the same two settings and three tools as on Android. The settings live in `~/.config/handheld-forge/settings.json`; **Turn off Labs** in the app menu hides it all again.
+- **BIOS update drive (Labs).** In Labs, click **Choose file** on the BIOS update drive card and pick a BIOS file or the maker's zip. The app formats the drive with one FAT32 partition of up to just under 32 GB (the rest is left unformatted), copies the file (or every file in the zip) to its top folder, reads it back and ejects the drive. The drive is erased, and it asks for your password once. A single file can be renamed first; a BIOS flash button needs the exact name the board's manual gives, for example MSI.ROM or GIGABYTE.bin.
 - **Speed.** `.bz2` images unpack on every core, and the log says how long the write took, where the time went, and the USB speed the drive is connected at.
 
 Both apps share `handheld_forge/distros.json`, `handheld_forge/labs.json` and the Bazzite key, and CI runs both apps' Format and Ventoy drives through the same checks.
@@ -70,7 +71,7 @@ If Handheld Forge doesn't show up in the app launcher (under Utilities), run `ha
 
 ### Update
 
-In the app, click the version number at the top right and choose **Check for updates**. You can also right-click Handheld Forge in your app menu and choose **Update Handheld Forge**, or run `handheld-forge update`. It tells you which version you have and which is newest, and reinstalls even when the version number is the same.
+In the app, click the version number at the top right and choose **Check for updates**. You can also right-click Handheld Forge in your app menu and choose **Update Handheld Forge**, or run `handheld-forge update`. It tells you which version you have and which is newest, and reinstalls even when the version number is the same. **Check for updates** also reads the list of systems again.
 
 Running `./install.sh` again in your copy also updates: it pulls the latest code first.
 
@@ -92,6 +93,7 @@ Installing never leaves files in pip's download cache, so there's nothing to cle
 There's also an Android app in [`android/`](../android/). It makes the same boot drive from a phone: plug a USB stick into the phone with a USB-C adapter, pick a system, tap **Create boot drive**.
 
 - **Download:** [the latest APK is on the Releases page](https://github.com/Ravenor907/Handheld-Forge/releases). Android will ask you to allow installs from your browser or file manager the first time.
+- **Update.** Tap **Update** at the top of the screen to refresh the list of systems and look for a newer app. If there is one, **Download and install** gets it from this project's GitHub releases, checks it against the checksum published with it and hands it to Android's installer. The first time, Android asks you to switch on "Allow from this source" for Handheld Forge. The app never looks for app updates on its own.
 - **No root.** The app talks to the stick directly over USB, writes the verified image, then reads the whole drive back to confirm it.
 - **One Android prompt.** The first time you plug a stick in, Android asks whether Handheld Forge may access it. Tick "always" and it won't ask again for that stick. That's Android's own USB permission; every app gets it.
 - **Space:** about 10 GB free on the phone for the download. Nothing sits there afterwards: once a drive is made, its download is deleted (turn on **Keep the download** before erasing to keep it), an image not used for 14 days is deleted, a newer version replaces the old one once it's verified, and old partial downloads and leftovers are cleared when the app opens. **Downloaded images** on the main screen shows the space used, a Keep switch for each and **Remove all downloaded images**. Each clean-up says how much it freed; anything deleted downloads again when needed.
@@ -114,11 +116,12 @@ There's also an Android app in [`android/`](../android/). It makes the same boot
 - **Format drive.** Erases the drive to one empty exFAT partition named USB DRIVE that works on Windows, macOS, Linux and Android, with no 4 GB file limit. Handy after a stick has been a boot drive and no longer shows up properly.
 - **Fast unpacking.** `.bz2` images (like SteamOS's) are unpacked on all of the phone's cores at once, the way lbzip2 does it, and other formats are unpacked on their own thread while the USB writes go on. CI checks that Valve's real SteamOS image comes out byte for byte the same as with `bzip2 -d`.
 - **Where the time goes.** After writing, the log says how long it took, how fast it was, and how much of that time was spent waiting on the drive versus waiting on the image (downloading or unpacking). It also logs the USB speed the drive is connected at: a USB 3 stick behind a USB 2 port or adapter tops out around 40 MB/s.
-- **Labs.** Tap the version number 10 times to show experimental systems (Batocera, and SystemRescue for memory and hardware tests) and a **Labs** button at the top. Labs has two settings and two tools:
+- **Labs.** Tap the version number 10 times to show experimental systems (Batocera, and SystemRescue for memory and hardware tests) and a **Labs** button at the top. Labs has two settings and three tools:
   - *Write while downloading:* starts writing as the download comes in, so most of the download time disappears. The download is still saved, checked against the checksum and signature at the end, and then follows the same clean-up as any download; if it fails, the drive has to be made again.
   - *Skip the read-back check:* saves close to half the time after writing, at the cost of not catching a fake or failing drive.
   - *Test a drive:* writes 1 to 4 GB from the start of the drive (about 90 seconds' worth), timing each 256 MB so a stick that slows down once its cache fills shows it, then puts 1 MB markers across the rest of the drive up to its last megabyte and reads everything back. It reports real write and read speed, whether the full capacity is real, and how long a SteamOS image would take. It erases the drive, then formats it as exFAT.
   - *Check a drive:* compares a drive with the selected system's image or your own file, byte for byte, without writing anything, and says where they first differ.
+  - *BIOS update drive:* tap **Choose file** and pick a BIOS file or the maker's zip (the picker starts in Downloads). The app formats the drive with one FAT32 partition of up to just under 32 GB (the rest is left unformatted), copies the file (or every file in the zip) to its top folder and reads it back. The drive is erased. It only erases the drive you confirmed; if that drive was swapped, nothing is written. A single file can be renamed first; a BIOS flash button needs the exact name the board's manual gives, for example MSI.ROM or GIGABYTE.bin.
 - **Writing that survives hiccups.** If the stick or adapter stumbles, the app resets it, steps down (one transfer at a time, then smaller commands, then smaller transfers) and retries the same spot instead of failing. The log notes each step down.
 
 It reads the same `handheld_forge/distros.json` and Bazzite key as the desktop app, so adding an ISO-based system adds it to both.
@@ -141,11 +144,14 @@ handheld-forge ventoy remove --device /dev/sdb --image a.iso
 handheld-forge labs on                                  # or: labs stream on, labs skip-check on
 handheld-forge test-drive --device /dev/sdb             # Labs
 handheld-forge check-drive --device /dev/sdb my.img.xz  # Labs
+handheld-forge bios --device /dev/sdb bios.zip          # Labs; for a single file add --name MSI.ROM
 ```
 
 ## Adding another system
 
 Each system is an entry in [`handheld_forge/distros.json`](../handheld_forge/distros.json): ISO URL, checksum URL, optional signature URL, and the publisher's public key in `handheld_forge/keys/`. List several images per system and the first one that exists upstream is used. `"format": "raw-bz2"` marks a bzip2-compressed raw disk image (like SteamOS), and `checksum_url` may be `null` for it. Those, and ISOs marked `"write": "raw"` (like CachyOS), are written byte for byte; the desktop app asks for the password for that. Other ISOs are copied file by file on the desktop, with no password. `install_steps` is what to do after booting the drive, `warning` is shown before erasing, and the top-level `boot_menu` lists how to open the boot menu on common handhelds. CachyOS names each build by date and publishes no "latest" link, so its entry carries `latest_page` and `latest_pattern`: both apps read the download page, take the newest build it names, and fall back to the entry's own URL if the page can't be read or the build isn't uploaded yet. CI checks every download link and the lookup on each push, so a dead link shows up as a failed `catalog-links` job.
+
+**The list of systems updates itself.** Once a day, when they open, both apps read `distros.json` and `labs.json` from this repo's main branch, so a changed download address or a new system shows up the next time you start the app, without an app update. The keys that prove a download is genuine stay built into the apps. If a fetched entry looks wrong or less safe than the built-in one, the app keeps the built-in one: a fetched list can't change how a built-in system's drive is written or remove its erase warning, and a download whose file name looks wrong is ignored.
 
 ## Development
 

@@ -47,7 +47,7 @@ No root, no terminal, no `dd` roulette.
 
 ## Get it
 
-**Android:** grab the APK from [Releases](https://github.com/Ravenor907/Handheld-Forge/releases) and plug the stick in with a USB-C adapter. Android asks once if the app can use the stick. Say yes.
+**Android:** grab the APK from [Releases](https://github.com/Ravenor907/Handheld-Forge/releases) and plug the stick in with a USB-C adapter. Android asks once if the app can use the stick. Say yes. From then on, **Update** at the top of the app gets the next version.
 
 **Linux desktop** (Bazzite, SteamOS desktop mode, most distros):
 
@@ -58,6 +58,8 @@ cd Handheld-Forge && ./install.sh
 
 Then open **Handheld Forge** from your app menu. Bazzite, adding images and Format need no password. Anything that writes the whole stick asks for it once, because Linux.
 
+The list of systems keeps itself current in both apps: a new system or a moved download shows up without an app update.
+
 ## Systems
 
 | | Android | Linux desktop |
@@ -67,7 +69,7 @@ Then open **Handheld Forge** from your app menu. Bazzite, adding images and Form
 | CachyOS Handheld | ✓ | ✓ |
 | Your own ISO or image | ✓ | ✓ |
 | Ventoy, add images, format | ✓ | ✓ |
-| Labs (Batocera, SystemRescue, drive test, check) | ✓ | ✓ |
+| Labs (Batocera, SystemRescue, BIOS update drive, drive test, check) | ✓ | ✓ |
 
 ## It won't eat your laptop
 
