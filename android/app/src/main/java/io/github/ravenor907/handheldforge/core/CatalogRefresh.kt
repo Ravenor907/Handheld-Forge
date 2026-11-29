@@ -191,7 +191,7 @@ class CatalogRefresh(
         if (steps != null && strings(steps) == null) return null
         val key = d.publicKey
         if (key != null && (!KEY.matches(key) || key !in keys)) return null
-        if (d.images.any { !FILE_NAME.matches(it.isoUrl.substringAfterLast('/')) }) return null
+        if (d.images.any { !ImageStore.mayHold(it.isoUrl) }) return null
         val old = known[d.id] ?: return d
         if (d.format != old.format) return null
         // A compressed disk image is always written byte for byte, whatever "write" says.
@@ -240,7 +240,6 @@ class CatalogRefresh(
         private const val MAX_ADDRESS = 2000
         private const val MAX_DRIVE_GB = 4096L
         private val ADDRESSES = listOf("iso_url", "checksum_url", "signature_url", "latest_page")
-        private val FILE_NAME = Regex("[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}")
         private val KEY = Regex("keys/[A-Za-z0-9_-]+\\.pub")
     }
 }

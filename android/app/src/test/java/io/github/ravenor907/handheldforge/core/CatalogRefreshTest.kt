@@ -207,7 +207,7 @@ class CatalogRefreshTest {
     @Test(timeout = 15_000)
     fun patternsAndAddressesCannotHangOrBloatTheList() {
         val start = "https://e.example/"
-        val long = start + "x".repeat(2001 - start.length)
+        val long = start + "x".repeat(2001 - start.length - 4) + "/iso" // a short file name: only the address is long
         val ok = start + "os-1.iso"
         val atLimit = "os-(1)" + "x?".repeat(97) // 200 characters
         serve(
@@ -318,6 +318,14 @@ class CatalogRefreshTest {
             "slash" to "${start}os.iso/",
             "query" to "${start}os.iso?x=1",
             "long" to start + "x".repeat(201),
+            // The image store's own names and endings: a file saved as one would be read as its mark.
+            "marker" to "${start}os.iso.verified",
+            "upper" to "${start}OS.ISO.VERIFIED",
+            "partial" to "${start}os.iso.part",
+            "expected" to "${start}os.iso.part.expected",
+            "temp" to "${start}os.tmp",
+            "index" to "${start}Images.TXT",
+            "folder" to "${start}Ventoy",
             "plain" to "${start}My_os-1.0+b.iso",
             "edge" to start + "x".repeat(200),
         )

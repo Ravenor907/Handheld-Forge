@@ -293,8 +293,24 @@ class DownloaderTest {
             assertEquals(img, dl.newestBuild(img) { logs.add(it) })
             assertTrue(logs.single().contains("using the known build"))
         }
-        files["/download"] = "os-${"9".repeat(200)}.iso".toByteArray()
-        assertEquals("https://dl/h/os-${"9".repeat(200)}.iso", dl.newestBuild(img) {}.isoUrl)
+        // The longest build that still leaves a file name of 200 characters; one more is refused.
+        files["/download"] = "os-${"9".repeat(194)}.iso".toByteArray()
+        assertEquals(img, dl.newestBuild(img) {})
+        files["/download"] = "os-${"9".repeat(193)}.iso".toByteArray()
+        assertEquals("https://dl/h/os-${"9".repeat(193)}.iso", dl.newestBuild(img) {}.isoUrl)
+    }
+
+    @Test
+    fun newestBuildThatTurnsTheFileIntoOneOfTheStoresOwnKeepsTheKnownOne() {
+        val old = "https://dl/h/os-1.iso"
+        val img = ImageSource("Handheld", old, "$old.sha256", null, false, "https://dl/download", """os-([0-9a-z.]+)$""")
+        assertEquals("1.iso", img.build)
+        files["/download"] = "os-2.iso.verified".toByteArray()
+        val logs = ArrayList<String>()
+        assertEquals(img, dl.newestBuild(img) { logs.add(it) })
+        assertTrue(logs.single().contains("using the known build"))
+        files["/download"] = "os-2.iso".toByteArray()
+        assertEquals("https://dl/h/os-2.iso", dl.newestBuild(img) {}.isoUrl)
     }
 
     @Test(timeout = 15_000)

@@ -177,6 +177,18 @@ class ImageStore(
         /** Ventoy's download folder inside [dir], handled as one image. */
         const val VENTOY = "ventoy"
         private val LEFTOVER_SUFFIXES = listOf(".verified", ".part", ".part.expected", ".tmp")
+        private val FILE_NAME = Regex("[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}")
+
+        /**
+         * Whether a download from this address may be saved under its own name: a plain file name, nothing
+         * hidden, nothing that walks out of the folder, and none of the names and endings the store keeps
+         * for itself (a file saved as "<image>.verified" would be read as the mark that the image is checked).
+         */
+        fun mayHold(url: String): Boolean {
+            val name = url.substringAfterLast('/')
+            val lower = name.lowercase()
+            return FILE_NAME.matches(name) && lower != INDEX && lower != VENTOY && LEFTOVER_SUFFIXES.none { lower.endsWith(it) }
+        }
         private val LOCK = Any()
 
         private fun sizeOf(f: File): Long = if (f.isDirectory) f.walkBottomUp().filter { it.isFile }.sumOf { it.length() } else f.length()

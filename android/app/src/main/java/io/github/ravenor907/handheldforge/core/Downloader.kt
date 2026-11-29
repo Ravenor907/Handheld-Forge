@@ -95,6 +95,10 @@ class Downloader(
         }
         if (newest == null || newest <= img.build!!) return img
         val moved = img.at(newest)
+        if (!ImageStore.mayHold(moved.isoUrl)) {
+            log("The build named on $page would change what the file is; using the known build")
+            return img
+        }
         // The build is swapped into the whole address, so a pattern that captures part of the
         // server's name could send the download somewhere else. The server must stay the same.
         if (hostOf(moved.isoUrl) != hostOf(img.isoUrl) || moved.checksumUrl?.let(::hostOf) != img.checksumUrl?.let(::hostOf)) {
