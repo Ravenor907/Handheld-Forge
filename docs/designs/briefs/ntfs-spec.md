@@ -12,16 +12,18 @@ Written from the published format descriptions (the Linux-NTFS project's "NTFS D
 
 ## Refusals, in this order
 1. `sector` not 512 or 4096: "This drive uses N-byte sectors, which this app can't set up."
-2. `drive_bytes // sector > 2^32`: the exFAT message "This drive is over 2 TB, which this app can't set up."
+2. `drive_bytes > 2^41` (2 TiB, at any sector size): the exFAT message "This drive is over 2 TB, which this app can't set up."
 3. `drive_bytes < 64 MiB`: "This drive is too small".
 4. While going through the names: a kept name over 255 UTF-16 units: "The name <first 40 characters>... is too long."
 5. Files don't fit (below): "These files don't fit on the drive."
 
 ## Names
 - Cleaned exactly as on FAT32 (`fat32-spec.md`): `" * / : < > ? \ |`, control characters (0-31, 127-159) and lone surrogates become `_`; trailing dots and spaces removed; an empty name becomes `_`.
-- Files are taken in input order. A cleaned name is **skipped** (added to the skipped list) if it equals an earlier kept name or a system name by either of two comparisons: FAT32's "same name without case" (each character upper-cased on its own), or equal NTFS collation keys. The system names are `$MFT $MFTMirr $LogFile $Volume $AttrDef . $Bitmap $Boot $BadClus $Secure $UpCase $Extend`. The skip check comes before the length check.
+- Files are taken in input order. A cleaned name is **skipped** (added to the skipped list) if it is a name Windows keeps for its devices, or if it equals an earlier kept name or a system name by either of two comparisons: FAT32's "same name without case" (each character upper-cased on its own), or equal NTFS collation keys. The system names are `$MFT $MFTMirr $LogFile $Volume $AttrDef . $Bitmap $Boot $BadClus $Secure $UpCase $Extend`. The skip check comes before the length check.
+- **Windows reserved names**: take the part of the cleaned name before its first `.`, drop trailing spaces from that part; if it is all ASCII and, upper-cased, one of `CON PRN AUX NUL COM1` to `COM9` `LPT1` to `LPT9`, the file is skipped (so `con`, `Aux.rom`, `nul.tar.gz` and `CON .txt` are; `CONSOLE`, `COM0`, `COM10` and `a.con` are not). The log says "Left out X: Windows keeps that name for itself".
+- The "without case" comparison works on whole code points (also outside the BMP), as Python's `str.upper` does one character at a time. The golden case with folding names checks it.
 - **Collation key**: the name's UTF-16 code units, each replaced through the `$UpCase` table. Keys are compared unit by unit; a key that is a prefix of another comes first.
-- **$UpCase table**: 65,536 u16 values, unpacked from `exfat_upcase.bin` (the exFAT compressed table both apps already carry): read u16 values; `FFFF` followed by `n` means the next `n` code units map to themselves; any other value is the mapping of the next code unit; code units past the end map to themselves.
+- **$UpCase table**: Windows' table, 65,536 u16 values (131,072 bytes), SHA-256 `41c26bc7a12bdaeb26025c93118697c7e3ef81ee048b00fe5cce2a472e0e0742`. Both apps carry the same file, `handheld_forge/ntfs_upcase.bin`: that table as one zlib stream (117,628 bytes, SHA-256 `7a8e8224aabe60ea7fc1d7c1e4d81fc319118b707109167105d902c31ea90215`; unpack with any zlib reader, Kotlin: `java.util.zip.InflaterInputStream`). It was obtained on 2026-11-29 by formatting an empty image with `mkntfs -F -Q` and reading the result with `ntfscat <image> '$UpCase'`; the bytes are the same on a 63 MiB and a 952 MiB image. Do not repack it: copy the file. It is not the exFAT table.
 
 ## Fixed sizes
 Cluster 4096. Index block 4096. MFT record size `R = max(1024, sector)` (1024, or 4096 on a 4096-byte-sector drive: a record can't be smaller than a sector).
@@ -141,11 +143,11 @@ Each of these records has 1 hard link and `SI(its $FILE_NAME attributes without 
 | 11 | 3 | 257 | $INDEX_ROOT `$I30` (below) |
 
 - **Records 12 to 15**: flags 1, 0 hard links, no $FILE_NAME: `SI(0x06, 256)`, empty resident $DATA.
-- **Records 16 to 23** (reserved) and any unused record up to `records`: flags 0, 0 hard links, no attributes (bytes used = F + 8).
+- **Records 16 to 23** (reserved) and any unused record up to `records`: still whole records, with `FILE`, the fixup, their record number at 44 and their sequence number (16 to 23: their number; others: 1); flags 0 (not in use), 0 hard links, no attributes (bytes used = F + 8).
 - **Records 24 $Quota, 25 $ObjId, 26 $Reparse** (inside $Extend): flags `1|4|8`, 1 hard link, `SI(0x20000026, 257)`, $FILE_NAME (parent record 11, name space 3, sizes 0, attributes `0x20000026`), then: $Quota: $INDEX_ROOT `$O` and `$Q`; $ObjId: $INDEX_ROOT `$O`; $Reparse: $INDEX_ROOT `$R`.
 - **Records 27 up**: the kept files, input order. Flags 1, 1 hard link: `SI(0x20, 258)`, $FILE_NAME (parent record 5, name space 1, allocated `ceil(size/4096)*4096`, size, attributes `0x20`), $DATA: non-resident, one run, data size = size; an empty file has an empty resident $DATA.
 
-**$MFT bitmap** (B clusters, zero filled): bit `n` set for every record in use: 0 to 15 and 24 up to `26 + kept files`.
+**$MFT bitmap** (B clusters, zero filled): bit `n` set for every `n` from 0 to `26 + kept files`. Records 16 to 23 are marked used although their headers say not in use, so nothing allocates them. (The `mkntfs` on this PC leaves those eight bits clear; see below.)
 
 **$MFT** is all records joined, zero filled to its clusters. **$MFTMirr** is the first `4R` bytes of $MFT, zero filled to max(4096, 4R).
 
@@ -200,7 +202,7 @@ The 20 bytes (hash, id, offset, length) are the **info** of an id.
 - **$AttrDef** (2560 bytes of data, zero filled to the cluster): 160 bytes per row: name in UTF-16 padded to 128 bytes, u32 type, u32 0, u32 0, u32 flags, u64 smallest, i64 largest (-1 = no limit). Rows, in order (type, flags, smallest, largest):
   `$STANDARD_INFORMATION` (10, 40, 30, 48), `$ATTRIBUTE_LIST` (20, 80, 0, -1), `$FILE_NAME` (30, 42, 44, 242), `$OBJECT_ID` (40, 40, 0, 100), `$SECURITY_DESCRIPTOR` (50, 80, 0, -1), `$VOLUME_NAME` (60, 40, 2, 100), `$VOLUME_INFORMATION` (70, 40, C, C), `$DATA` (80, 0, 0, -1), `$INDEX_ROOT` (90, 40, 0, -1), `$INDEX_ALLOCATION` (A0, 80, 0, -1), `$BITMAP` (B0, 80, 0, -1), `$REPARSE_POINT` (C0, 80, 0, 4000), `$EA_INFORMATION` (D0, 40, 8, 8), `$EA` (E0, 0, 0, 10000), `$LOGGED_UTILITY_STREAM` (100, 80, 0, 10000). All numbers in that list are hex.
 - **$LogFile**: `L` bytes of `FF` (an empty log).
-- **$UpCase**: the 65,536 table values as u16.
+- **$UpCase**: the unpacked bytes of `ntfs_upcase.bin`.
 - **$Bitmap**: its whole clusters, zero filled: bits `0 .. used_clusters-1` set; bits `clusters .. Z*8-1` (past the volume's end) set. Bit `n` is bit `n % 8` of byte `n // 8`.
 
 ## Writing and checking
@@ -218,14 +220,22 @@ The log is 2 or 4 MiB. Windows' own format makes it larger on big volumes (up to
 - **Allocated MFT clusters**: more here when there are files (one record each).
 
 Not shown by that command:
-- $UpCase is the exFAT table, which differs from `mkntfs`'s in a few hundred rare letters; no `$UpCase:$Info` stream.
+- $UpCase is byte for byte `mkntfs`'s; there is no `$UpCase:$Info` stream.
 - Every record has a security id in $STANDARD_INFORMATION; none carries its own $SECURITY_DESCRIPTOR attribute (`mkntfs` does on records 3, 4, 5, 7 and 12 to 15).
 - A third descriptor (id 258, everyone) for the root and the files.
 - No boot code and no message in the boot sector.
-- Records 16 to 23 hold no attributes at all.
+- Records 16 to 23 hold no attributes at all (`mkntfs` gives each a $STANDARD_INFORMATION); neither marks their headers in use. Here their bits in the $MFT bitmap are set; `mkntfs` leaves them clear.
+- $MFT is rounded up to whole clusters of records (28 on an empty drive, `mkntfs`: 27), and its $BITMAP has 2 clusters (`mkntfs`: 1).
+- The root's $STANDARD_INFORMATION says hidden+system (`mkntfs`: also archive).
+- $BadClus's `$Bad` is as `mkntfs` writes it: no sparse flag, compression unit 0, allocated = data size = the volume, initialized 0.
+
+## Not proven until Windows
+- Opening the drive in Windows and `chkdsk` on it.
+- `$LogFile` left all `FF` (2 MiB under 1 GiB, else 4 MiB): the Linux tools accept it; that Windows starts a new log there, at that size, has not been seen.
+- The $MFT bitmap bits of records 16 to 23 (above).
 
 ## Tests every implementation needs
-- The three golden hashes of `tests/ntfs_golden.json`.
+- The four cases of `tests/ntfs_golden.json`: the hash, every file's (name, size, data offset) in input order, and the skipped names.
 - Plans for 64 MiB, 1 GB, 64 GB and 2 TiB with no file, one file and 300 files; regions in order without overlaps; file data inside the volume and clear of the regions; a 4096-byte-sector plan.
 - Skipped duplicates (also a system name), refusals, the app's own reader listing exactly the files written.
 - On the desktop, `tests/ntfs_tools_check.sh` on real images (Linux NTFS tools).

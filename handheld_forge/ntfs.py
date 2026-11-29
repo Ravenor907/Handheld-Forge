@@ -7,9 +7,11 @@ plan() is pure (no reading or writing), write() puts a plan on a drive and reads
 from __future__ import annotations
 
 import struct
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cache
+from importlib import resources
 
 from . import exfat, fat32
 
@@ -17,6 +19,7 @@ MIB = 1 << 20
 CLUSTER = 4096
 INDEX_BLOCK = 4096
 MIN_DRIVE = 64 * MIB
+MAX_DRIVE = 1 << 41  # 2 TiB, at any sector size
 TAIL = 33  # sectors at the drive's end, where an old GPT keeps its copy
 LABEL = "USB DRIVE"
 
@@ -40,6 +43,9 @@ WIN32, WIN32_AND_DOS = 1, 3
 
 SYSTEM_NAMES = ("$MFT", "$MFTMirr", "$LogFile", "$Volume", "$AttrDef", ".", "$Bitmap", "$Boot",
                 "$BadClus", "$Secure", "$UpCase", "$Extend")
+# names Windows keeps for its devices, with or without an extension
+RESERVED_NAMES = frozenset(["CON", "PRN", "AUX", "NUL"] + [f"{p}{n}" for p in ("COM", "LPT")
+                                                          for n in range(1, 10)])
 
 SYSTEM = bytes.fromhex("010100000000000512000000")  # S-1-5-18
 ADMINS = bytes.fromhex("01020000000000052000000020020000")  # S-1-5-32-544
@@ -87,21 +93,14 @@ class Plan:
 
 
 @cache
+def upcase_bytes() -> bytes:
+    """$UpCase as Windows has it (65536 upper-case code units), kept zlib-compressed."""
+    return zlib.decompress(resources.files(__package__).joinpath("ntfs_upcase.bin").read_bytes())
+
+
+@cache
 def upcase_table() -> tuple[int, ...]:
-    """The 65536 upper-case code units, unpacked from the table exFAT volumes use."""
-    raw = exfat.upcase_table()
-    packed = struct.unpack(f"<{len(raw) // 2}H", raw)
-    out: list[int] = []
-    i = 0
-    while i < len(packed):
-        if packed[i] == 0xFFFF and i + 1 < len(packed):  # a run that maps to itself
-            out += range(len(out), len(out) + packed[i + 1])
-            i += 2
-        else:
-            out.append(packed[i])
-            i += 1
-    out += range(len(out), 0x10000)
-    return tuple(out)
+    return struct.unpack("<65536H", upcase_bytes())
 
 
 def collation_key(name: str) -> tuple[int, ...]:
@@ -326,15 +325,20 @@ def _filetime(now: datetime) -> int:
     return (d.days * 86400 + d.seconds) * 10**7
 
 
+def _reserved(name: str) -> bool:
+    base = name.split(".")[0].rstrip(" ")
+    return base.isascii() and base.upper() in RESERVED_NAMES
+
+
 def _names(files) -> tuple[list[tuple[int, str, int]], list[str]]:
-    """(kept as (index, name, size), skipped names). Same rules as FAT32, and no two names
-    that NTFS itself would take for the same one."""
+    """(kept as (index, name, size), skipped names). Same rules as FAT32, no two names that
+    NTFS itself would take for the same one, and none that Windows keeps for itself."""
     seen = {fat32._key(n) for n in SYSTEM_NAMES}
     folded = {collation_key(n) for n in SYSTEM_NAMES}
     kept, skipped = [], []
     for i, (name, size) in enumerate(files):
         name = fat32._clean(name)
-        if fat32._key(name) in seen or collation_key(name) in folded:
+        if _reserved(name) or fat32._key(name) in seen or collation_key(name) in folded:
             skipped.append(name)
             continue
         if len(name.encode("utf-16-le")) > 255 * 2:
@@ -359,7 +363,7 @@ def plan(drive_bytes: int, sector: int, files: list[tuple[str, int]], volume_id:
     """Where every byte goes. `files` are (name, size); `volume_id` is 64 bits; `now` is UTC."""
     if sector not in (512, 4096):
         raise ValueError(f"This drive uses {sector}-byte sectors, which this app can't set up.")
-    if drive_bytes // sector > exfat.MBR_MAX_SECTORS:
+    if drive_bytes > MAX_DRIVE:
         raise ValueError(exfat.TOO_BIG)
     if drive_bytes < MIN_DRIVE:
         raise ValueError(fat32.TOO_SMALL)
@@ -515,9 +519,9 @@ def plan(drive_bytes: int, sector: int, files: list[tuple[str, int]], volume_id:
                                       [std(ARCHIVE, SEC_ALL), named(file_keys[k]), data], links=1)
     mft_bits = bytearray(mft_bits_clusters * CLUSTER)
     for n in range(records):
-        if mft[n]:
+        if mft[n] or n < QUOTA:  # 16 to 23 are reserved: marked used, left empty
             mft_bits[n // 8] |= 1 << n % 8
-        else:
+        if not mft[n]:
             mft[n] = _record(rec, n, 0, [])
     mft_data = b"".join(mft).ljust(mft_clusters * CLUSTER, b"\0")
 
@@ -544,7 +548,6 @@ def plan(drive_bytes: int, sector: int, files: list[tuple[str, int]], volume_id:
     head[446:462] = b"\0\xfe\xff\xff\x07\xfe\xff\xff" + struct.pack("<II", MIB // sector, partition // sector)
     head[510:512] = b"\x55\xaa"
 
-    table = upcase_table()
     regions = [(0, bytes(head))]
     for lcn, data in [
         (boot_at, bytes(boot).ljust(8192, b"\0")),
@@ -554,7 +557,7 @@ def plan(drive_bytes: int, sector: int, files: list[tuple[str, int]], volume_id:
         (log_at, b"\xff" * log_size),
         (attrdef_at, attrdef.ljust(CLUSTER, b"\0")),
         (sds_at, sds.ljust(sizes[6] * CLUSTER, b"\0")),
-        (upcase_at, struct.pack("<65536H", *table)),
+        (upcase_at, upcase_bytes()),
         (bitmap_at, bytes(bitmap)),
         (index_at, b"".join(blocks)),
     ]:
@@ -579,7 +582,11 @@ def write(dev, p: Plan, sources, stage=lambda *_: None, log=print, cancel=None,
     """Puts the plan on the drive, as fat32.write does: files checked first, then the tables,
     then each file, flush, read back."""
     def say(line: str) -> None:
-        log(line.replace(" FAT32 ", " NTFS ") if line.startswith("Making a ") else line)
+        if line.startswith("Making a "):
+            line = line.replace(" FAT32 ", " NTFS ")
+        elif line.startswith("Left out ") and _reserved(name := line[9:].rsplit(": ", 1)[0]):
+            line = f"Left out {name}: Windows keeps that name for itself"
+        log(line)
 
     fat32.write(dev, p, sources, stage=stage, log=say, cancel=cancel, verify=verify)
 

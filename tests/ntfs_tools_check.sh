@@ -27,10 +27,30 @@ grep -q 'processed successfully' <<<"$out" || fail "ntfsfix said: $out"
 info=$(ntfsinfo -f -m "$part" 2>&1) || fail "ntfsinfo -m: $info"
 grep -q 'Volume Name: USB DRIVE' <<<"$info" || fail "label: $info"
 grep -q 'Volume Version: 3.1' <<<"$info" || fail "version"
-# every record in use must load, and every attribute in it must dump
-for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 15 24 25 26; do
-    ntfsinfo -f -v -i "$i" "$part" >/dev/null 2>&1 || fail "ntfsinfo -i $i"
+# every record 0 to 26: those in use load and every attribute in them dumps. 16 to 23 are
+# empty and not in use, so ntfsinfo must refuse them; their headers are read directly.
+# ntfsinfo can exit 0 after an error, so what it says is checked too.
+read_at() { od -An "-t$1" --skip-bytes="$2" --read-bytes="$3" "$part" | tr -d ' '; }
+rec=$(read_at u1 64 1)
+rec=$((rec > 127 ? 1 << (256 - rec) : rec * 4096))
+mft=$(($(read_at u8 48 8) * 4096))
+for i in $(seq 0 26); do
+    dump=$(ntfsinfo -f -v -i "$i" "$part" 2>&1) || fail "ntfsinfo -i $i: $(tail -3 <<<"$dump")"
+    if ((i >= 16 && i < 24)); then
+        grep -q 'Error loading node' <<<"$dump" || fail "record $i should be empty"
+        at=$((mft + i * rec))
+        [ "$(read_at c $at 4)" = FILE ] || fail "record $i has no FILE"
+        [ "$(read_at u2 $((at + 22)) 2)" = 0 ] || fail "record $i in use"
+        [ "$(read_at u4 $((at + 44)) 4)" = "$i" ] || fail "record $i number"
+    else
+        grep -q "Dumping Inode $i " <<<"$dump" || fail "ntfsinfo -i $i: $(tail -3 <<<"$dump")"
+        grep -q 'End of inode reached' <<<"$dump" || fail "ntfsinfo -i $i stopped early"
+        bad=$(grep -E '^(Error|Failed)|corrupt|Error loading' <<<"$dump" || true)
+        [ -z "$bad" ] || fail "ntfsinfo -i $i: $bad"
+    fi
 done
+upcase=$(ntfscat -f "$part" '$UpCase' | sha256sum | cut -d' ' -f1)
+[ "$upcase" = 41c26bc7a12bdaeb26025c93118697c7e3ef81ee048b00fe5cce2a472e0e0742 ] || fail '$UpCase differs'
 
 got=$(ntfsls -f "$part" | sort) || fail "ntfsls"
 expected=$(cut -c67- "$want" | sort)

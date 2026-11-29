@@ -22,6 +22,8 @@ MIB = 1 << 20
 GB = 10**9
 NOW = datetime(2026, 11, 29, 9, 55, 12)
 GOLDEN = Path(__file__).with_name("ntfs_golden.json")
+# $UpCase as mkntfs writes it (Windows' table)
+UPCASE_SHA256 = "41c26bc7a12bdaeb26025c93118697c7e3ef81ee048b00fe5cce2a472e0e0742"
 
 
 def plan(drive, sector=512, files=(), volume_id=0x1122334455667788, now=NOW):
@@ -161,6 +163,60 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(ntfs.security_hash(sd), 0xF80312F0)  # what mkntfs stores for the same one
 
 
+def record(p, n):
+    """MFT record n of a plan, with the fixup undone."""
+    raw = region(p, p.mft_offset + n * p.record_bytes, p.record_bytes)
+    return raw, ntfs._unfix(raw, b"FILE")
+
+
+class WindowsTests(unittest.TestCase):
+    def test_mft_bitmap_marks_0_to_23_and_16_to_23_stay_empty(self):
+        for sector in (512, 4096):
+            p = plan(64 * MIB, sector, [("a", 1)])
+            rec = record(p, 0)[1]
+            attr = ntfs._attributes(rec)[ntfs.BITMAP_ATTR, ""]
+            bits = region(p, p.partition_offset + ntfs._first_lcn(attr) * 4096, 4096)
+            used = [n for n in range(p.mft_records) if bits[n // 8] >> n % 8 & 1]
+            self.assertEqual(used, list(range(28)))
+            for n in range(16, 24):
+                raw, fixed = record(p, n)
+                self.assertEqual(raw[:4], b"FILE")
+                self.assertEqual(raw[510:512], b"\x01\x00")
+                self.assertEqual(struct.unpack_from("<H", fixed, 22)[0], 0)  # not in use
+                self.assertEqual(struct.unpack_from("<I", fixed, 44)[0], n)
+                first = struct.unpack_from("<H", fixed, 20)[0]
+                self.assertEqual(fixed[first : first + 4], b"\xff" * 4)  # no attributes
+
+    def test_badclus_bad_stream_as_mkntfs(self):
+        p = plan(64 * MIB)
+        a = ntfs._attributes(record(p, 8)[1])[ntfs.DATA, "$Bad"]
+        size = p.cluster_count * 4096
+        self.assertEqual(len(a), 80)
+        self.assertEqual(struct.unpack_from("<H", a, 12)[0], 0)  # flags: mkntfs sets no sparse flag
+        self.assertEqual(struct.unpack_from("<QQ", a, 16), (0, p.cluster_count - 1))
+        self.assertEqual(struct.unpack_from("<HH", a, 32), (72, 0))  # runs offset, compression unit
+        self.assertEqual(struct.unpack_from("<QQQ", a, 40), (size, size, 0))
+
+    def test_upcase_is_the_windows_table(self):
+        p = plan(64 * MIB)
+        attr = ntfs._attributes(record(p, 10)[1])[ntfs.DATA, ""]
+        data = region(p, p.partition_offset + ntfs._first_lcn(attr) * 4096, 131072)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), UPCASE_SHA256)
+        spec = (GOLDEN.parent.parent / "docs/designs/briefs/ntfs-spec.md").read_text(encoding="utf-8")
+        self.assertIn(UPCASE_SHA256, spec)
+        packed = (Path(ntfs.__file__).with_name("ntfs_upcase.bin")).read_bytes()
+        self.assertIn(hashlib.sha256(packed).hexdigest(), spec)
+
+    def test_two_tib_is_the_limit_at_any_sector_size(self):
+        limit = 1 << 41
+        for sector in (512, 4096):
+            with self.subTest(sector=sector):
+                with self.assertRaisesRegex(ValueError, exfat.TOO_BIG):
+                    plan(limit + sector, sector)
+                for drive in (limit - sector, limit):
+                    check_layout(self, plan(drive, sector))
+
+
 class RefusalTests(unittest.TestCase):
     def refused(self, text, *args, **kw):
         with self.assertRaisesRegex(ValueError, text):
@@ -203,14 +259,34 @@ class NameTests(unittest.TestCase):
         self.assertEqual(p.skipped, ["$mft", "$Extend"])
 
 
+    def test_windows_reserved_names_are_left_out(self):
+        bad = ["CON", "prn", "Aux.rom", "nul.tar.gz", "COM1", "com9.bin", "LPT1.txt", "lpt9", "CON .txt"]
+        good = ["CONSOLE", "COM0", "COM10", "LPT", "a.con", "xNUL", " CON"]
+        p = plan(64 * MIB, files=[(n, 1) for n in bad + good])
+        self.assertEqual([f.name for f in p.files], good)
+        self.assertEqual(p.skipped, bad)
+
+    def test_the_log_says_why_a_name_was_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp, FileDisk(Path(tmp) / "d.img", 64 * 2048) as dev:
+            lines = []
+            p = plan(64 * MIB, files=[("CON", 0), ("a", 0), ("A", 0)])
+            sources = [lambda: __import__("io").BytesIO(b"")] * 3
+            ntfs.write(dev, p, sources, log=lines.append)
+        self.assertIn("Left out CON: Windows keeps that name for itself", lines)
+        self.assertIn("Left out A: another file already has that name", lines)
+
+
 class GoldenTests(unittest.TestCase):
     def test_golden(self):
         cases = golden_cases()
-        self.assertEqual(len(cases), 3)
+        self.assertEqual(len(cases), 4)
         for c in cases:
             with self.subTest(c["name"]):
                 h = hashlib.sha256()
-                for _, data in golden_plan(c).regions:
+                p = golden_plan(c)
+                self.assertEqual([[f.name, f.size, f.offset] for f in p.files], c["placed"])
+                self.assertEqual(p.skipped, c["skipped"])
+                for _, data in p.regions:
                     h.update(data)
                 self.assertEqual(h.hexdigest(), c["regions_sha256"])
 
@@ -333,7 +409,7 @@ class ImageTests(unittest.TestCase):
 
 
 def make_images(folder):
-    """The three golden volumes with real file bytes, and a 4 GB one with one 100 MB file."""
+    """The golden volumes with real file bytes, and a 4 GB one with one 100 MB file."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     cases = golden_cases()
