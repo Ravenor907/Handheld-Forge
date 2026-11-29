@@ -85,3 +85,45 @@ none
 
 ## Commit(s)
 `42555bba413d087c43d18d12eba7162eec2a5757` Phone app: a fetched list can't hang or crash the app: patterns and the whole fetch have a time limit, wild drive sizes are dropped, and each system stays in its own list
+
+
+---
+
+# Second fix round (d213a72, 06:04 to 06:08)
+
+## Ran
+"Gradle line" means: sh $B/run.sh   (the builder-rules Android line: :app:assembleDebug :app:testDebugUnitTest --tests "*CatalogRefreshTest" --tests "*CatalogTest" --tests "*VerifyTest" --tests "*DownloaderTest"), in the dev box, 12 workers, output under /tmp/handheld-forge-build/catalog-android/.
+
+1. Tests written first, code still 42555bb -> exit 1: "41 tests completed, 4 failed":
+   - aFileWithSeveralSlowPatternsIsRefusedWithinOneBudget (6.0 s, AssertionError)
+   - aSavedCopyThatRunsOutOfTimeIsDeleted (6.0 s, AssertionError)
+   - builtInListsAreParsedWithoutStartingAThread (AssertionError)
+   - aBuildThatCouldNotBeReadInTimeIsTriedAgain ("the interrupt was swallowed")
+2. The retry test with that interrupt assert replaced by a plain Thread.interrupted(), on 42555bb -> exit 1: "expected:<7> but was:<null>" (the failed read was remembered). Test file restored after.
+3. With the fix -> exit 0.
+4. MAX_PATTERN = 201 by hand -> exit 1: patternsAndAddressesCannotHangOrBloatTheList "expected:<[fine, edge, ...]> but was:<[wordy, fine, edge, ...]>", so only the length rule drops wordy. 200 put back before the commit.
+5. Gradle line --rerun-tasks on d213a7220578fd9f30d0f95d9377acbe064f03c3 -> exit 0 (only an SDK XML version warning). CatalogRefreshTest 19 tests, 0 failures, 6.6 s; CatalogTest 8; DownloaderTest 10; VerifyTest 4; all 0 failures. The two budget tests took 2.0 s each. app-debug.apk was built.
+
+How the two CatalogTest tests work:
+- No thread: counts the JVM's total started threads (reached by name, the Android compile classpath lacks java.lang.management) over 20 parses of both built-in lists and a read of every build; must grow by less than 20.
+- Retry: the test interrupts its own thread, so the first timed wait fails at once (stand-in for running out of time) on a 500,000 character address; the next read must give the build. It also checks the interrupt flag is set again. It relies on the match still running when the wait begins, which the long address makes near certain.
+
+## Device proof
+none
+
+## Not verified
+- The real fetch from GitHub on a phone.
+- Android's own matcher and network code (tests run on Java 17); no emulator run.
+- The InterruptedException handling in CatalogRefresh.download and the "no new thread" path in timedMatch have no test of their own.
+- If the thread running a check is interrupted, the flag now stays set, so later pattern matches in that check fail at once and those entries are dropped (not the whole file). Nothing in the app was checked for interrupting that thread.
+- The 2 seconds count from the start of checking the entries, so on a very busy phone a good fetched list could be refused (and a good saved copy deleted), leaving the built-in list. This is what rule 4f asks.
+- Full tools/check.sh (runs at merge).
+
+## Changed beyond the brief
+Nothing. (CoreTests.kt and CatalogRefreshTest.kt got only the new tests and the listed change to patternsAndAddressesCannotHangOrBloatTheList, with `slow` moved to a class field and one java.io.File import.) About 117 changed lines.
+
+## Docs lines
+none
+
+## Commit(s)
+d213a7220578fd9f30d0f95d9377acbe064f03c3 on catalog-android (not pushed)
