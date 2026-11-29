@@ -1,6 +1,7 @@
 package io.github.ravenor907.handheldforge
 
 import android.content.Context
+import io.github.ravenor907.handheldforge.core.AppUpdate
 import io.github.ravenor907.handheldforge.core.ImageStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +34,10 @@ object Storage {
         _state.value = State(store.entries(), store.kept(), note ?: _state.value.note, loaded = true)
     }
 
-    /** On start: leftovers, images unused for two weeks, and the app's cache. Skipped while a job runs. */
+    /**
+     * On start: leftovers, images unused for two weeks, and the app's cache (a downloaded update is
+     * the Update button's to remove). Skipped while a job runs.
+     */
     fun cleanOnStart(context: Context) = io.execute {
         val app = context.applicationContext
         try {
@@ -41,7 +45,7 @@ object Storage {
             val s = store(app)
             s.cleanLeftovers()
             val unused = s.removeUnused()
-            app.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            AppUpdate.cacheLeftovers(app.cacheDir).forEach { it.deleteRecursively() }
             publish(app, if (unused > 0) ImageStore.freedNote(unused, "images not used for ${ImageStore.UNUSED_DAYS} days") else null)
         } catch (e: Exception) {
             runCatching { publish(app) }

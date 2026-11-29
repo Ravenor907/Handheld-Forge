@@ -9,7 +9,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.security.MessageDigest
+import kotlin.concurrent.thread
 
 class AppUpdateTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -135,5 +138,67 @@ class AppUpdateTest {
         val gone = base
         server.close()
         plainFailure("$gone/releases")
+    }
+
+    @Test fun aDeeplyNestedAnswerGivesAPlainMessage() {
+        files["/deep"] = "[".repeat(100_000).toByteArray()
+        plainFailure("$base/deep")
+    }
+
+    @Test fun asksForGitHubsLargestPage() = assertTrue(AppUpdate.RELEASES.endsWith("?per_page=100"))
+
+    @Test fun aNewerReleaseWithoutAHashFileDoesNotHideAnOlderOne() {
+        serve(release("android-v2.0", "HandheldForge-2.0.apk", "other.apk.sha256"), full("1.1"))
+        assertEquals("1.1", check("1.0")!!.version)
+        assertNull(check("1.1"))
+    }
+
+    private fun tooBig(release: AppRelease, limit: Long): Long {
+        val into = tmp.newFile("u.apk")
+        var seen = 0L
+        try {
+            AppUpdate.download(dl(), release, into, { done, _ -> seen = done }, { false }, limit)
+            fail("accepted")
+        } catch (e: UpdateException) {
+            assertEquals("The update is too big to be right, so it was stopped.", e.message)
+        }
+        assertTrue("the file must be gone", !into.exists())
+        return seen
+    }
+
+    @Test fun aStatedSizeOverTheLimitIsRefused() {
+        serve(full("1.1"))
+        files["/HandheldForge-1.1.apk"] = apk
+        files["/HandheldForge-1.1.apk.sha256"] = "$sha  HandheldForge-1.1.apk\n".toByteArray()
+        tooBig(check("1.0")!!, apk.size - 1L)
+    }
+
+    @Test fun aDownloadThatPassesTheLimitIsStopped() {
+        files["/sum"] = "$sha  big.apk\n".toByteArray()
+        // MiniHttp always states the size, so this server sends 64 MB without saying how much.
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { socket ->
+            thread(isDaemon = true) {
+                runCatching {
+                    socket.accept().use { s ->
+                        val reader = s.getInputStream().bufferedReader()
+                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        val out = s.getOutputStream()
+                        out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".toByteArray())
+                        repeat(64) { out.write(ByteArray(1 shl 20)) }
+                    }
+                }
+            }
+            val big = AppRelease("1.1", "big.apk", "http://127.0.0.1:${socket.localPort}/big.apk", "$base/sum")
+            val seen = tooBig(big, 1L shl 20)
+            assertTrue("went on to $seen", seen <= 1L shl 20)
+        }
+    }
+
+    @Test fun theStartUpCleanUpLeavesTheUpdateFolderAlone() {
+        val cache = tmp.newFolder("cache")
+        File(cache, "update").mkdirs()
+        File(cache, "ventoy").mkdirs()
+        File(cache, "list.json").createNewFile()
+        assertEquals(listOf("list.json", "ventoy"), AppUpdate.cacheLeftovers(cache).map { it.name }.sorted())
     }
 }

@@ -2,6 +2,9 @@ package io.github.ravenor907.handheldforge.core
 
 /** Minimal JSON reader for the shared catalog. Objects become Map, arrays List, numbers Double/Long. */
 object Json {
+    /** Lists and objects inside each other: deeper would overflow the stack, which no catch of Exception sees. */
+    private const val MAX_DEPTH = 64
+
     fun parse(text: String): Any? {
         val p = Parser(text)
         val v = p.value()
@@ -12,6 +15,7 @@ object Json {
 
     private class Parser(val s: String) {
         var i = 0
+        private var depth = 0
 
         fun fail(msg: String): Nothing = throw IllegalArgumentException("JSON: $msg at $i")
 
@@ -23,14 +27,20 @@ object Json {
             ws()
             if (i >= s.length) fail("unexpected end")
             return when (val c = s[i]) {
-                '{' -> obj()
-                '[' -> arr()
+                '{' -> nested(::obj)
+                '[' -> nested(::arr)
                 '"' -> str()
                 't' -> word("true", true)
                 'f' -> word("false", false)
                 'n' -> word("null", null)
                 else -> if (c == '-' || c.isDigit()) num() else fail("unexpected '$c'")
             }
+        }
+
+        private fun nested(read: () -> Any): Any {
+            if (depth == MAX_DEPTH) fail("nested too deep")
+            depth++
+            return read().also { depth-- }
         }
 
         fun word(w: String, v: Any?): Any? {

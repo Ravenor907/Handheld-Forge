@@ -192,8 +192,17 @@ private object Updater {
     val listVersion = MutableStateFlow(0)
     private var current = AtomicBoolean()
 
-    /** An APK is in (or on its way into) the app's cache, so the start-up clean-up must leave it alone. */
-    fun holdsFile() = step.value.let { it is UpdateStep.Downloading || it is UpdateStep.Downloaded || it is UpdateStep.Installing }
+    /** An APK is in (or on its way into) the app's cache. */
+    private fun holdsFile() = step.value.let { it is UpdateStep.Downloading || it is UpdateStep.Downloaded || it is UpdateStep.Installing }
+
+    /**
+     * Removes a download left by an earlier run. Under the same lock as [run] and [drop]: [run] says
+     * Downloading before the file is made, so a running download is never deleted.
+     */
+    @Synchronized
+    fun cleanFolder(context: Context) {
+        if (!holdsFile()) File(context.cacheDir, AppUpdate.FOLDER).deleteRecursively()
+    }
 
     /** Starts a new attempt; [work] reports through the function it gets, which a cancel silences. */
     private fun run(first: UpdateStep, work: (AtomicBoolean, (UpdateStep) -> Unit) -> Unit) {
@@ -235,7 +244,7 @@ private object Updater {
     fun download(context: Context, release: AppRelease) {
         val app = context.applicationContext
         run(UpdateStep.Downloading(release.version, 0)) { cancelled, report ->
-            val dir = File(app.cacheDir, "update").apply { mkdirs() }
+            val dir = File(app.cacheDir, AppUpdate.FOLDER).apply { mkdirs() }
             val apk = File.createTempFile("update", ".apk", dir)
             AppUpdate.download(downloader(app), release, apk, { done, total ->
                 if (total > 0) report(UpdateStep.Downloading(release.version, (done * 100 / total).toInt()))
@@ -391,7 +400,8 @@ class MainActivity : ComponentActivity() {
         val demo = if (debuggable) intent.getStringExtra("demo") else null
         labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "confirm-bios", "done-test", "crowded")
         if (demo != null) startDemo(demo, catalog) else {
-            if (!Updater.holdsFile()) Storage.cleanOnStart(this)
+            Updater.cleanFolder(this)
+            Storage.cleanOnStart(this)
             CatalogStore.refreshInBackground(this)
         }
         setContent {
