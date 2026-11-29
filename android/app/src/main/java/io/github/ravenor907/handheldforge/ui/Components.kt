@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -168,8 +170,10 @@ fun MoltenButton(text: String, enabled: Boolean = true, danger: Boolean = false,
     ) {
         // One centred line: a label too wide for the button shrinks until it fits (down to 13 sp)
         // instead of wrapping out of it. Nothing is drawn until the size is settled, so no flicker.
-        var size by remember(text) { mutableStateOf(19f) }
-        var settled by remember(text) { mutableStateOf(false) }
+        // Measured again when the label, screen width or font size changes, so it can grow back.
+        val key = Triple(text, LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
+        var size by remember(key) { mutableStateOf(19f) }
+        var settled by remember(key) { mutableStateOf(false) }
         BasicText(
             text,
             Modifier.padding(horizontal = 10.dp).drawWithContent { if (settled) drawContent() },

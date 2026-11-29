@@ -1,18 +1,20 @@
 # Handheld Forge hand-off: read this to take over
-**Last updated:** 2026-11-28 23:09.
+**Last updated:** 2026-11-28 23:32.
 **Owner:** Ravenor907. Desktop link: ~/Desktop/Handoffs/Handheld-Forge.md.
 
 ## Where things stand
-Android app and Linux desktop app, version 0.10.0. Branches `battery-5`, then `ventoy-add-busy` on top of it (both local, not merged, not pushed).
+Android app and Linux desktop app, version 0.10.0. Branches stacked, all local, not merged, not pushed: `battery-5`, then `ventoy-add-busy`, then `layout-fit` (d5ed36f plus the review fixes).
 
 Owner's requests, 2026-11-28:
 1. Battery minimum 30% to 5%: done on the branch (both apps, tests, docs/details.md).
-2. "Every time I install Ventoy I have to unplug and replug the USB to transfer files": phone app, the app's Add images button right after the install (owner, 23:04). Fixed on branch `ventoy-add-busy` (commit fe47143, on top of battery-5; local, not merged, not pushed). Cause: on Add images, the drive list (probe after forget()) and the Add images screen opened the drive at the same moment; the forced claim took it from the other connection, the screen's read failed and Pick images stayed off. Fix: core/DriveGate.kt (one user per drive, app-wide), UsbSticks.open waits up to 30 s (the list's probe doesn't wait, retries next pass), and the screen offers Try again after a failed read. Regression test: DriveGateTest (4 pass). One review: no bugs found.
+2. "Every time I install Ventoy I have to unplug and replug the USB to transfer files" (phone app, Add images right after the install). Fixed on `ventoy-add-busy` (fe47143): core/DriveGate.kt lets one part of the app use a drive at a time; Add images offers Try again after a failed read. Regression test DriveGateTest. **Owner tried it on the S25 at 23:15: works.**
+2b. Owner's S25 bugs found in that test (23:15), fixed on `layout-fit` (d5ed36f), review fixes reinstalled on the S25 at 23:32, owner not yet re-tried: with Labs on, a Ventoy drive and the downloads note, the start screen pushed the main button off the bottom (only the drive list scrolled; now everything above the button scrolls); "Copy to drive" wrapped out of its button (labels now one line, shrink to fit); CachyOS's title sat lower than its neighbours (subtitles keep two lines). Review (23:28): problem messages could scroll out of sight (now shown right above the button); a shrunk label never grew back (now re-measured on width or font change). Regression check: `android/ci/layout-check.sh <emulator serial> <apk>` on an emulator at three setups incl. the owner's real S25 settings (1440x3120, density 680, font 0.9). It failed on the old layout (all three bugs) and passes on the fix. AVD `hf-s25` (~/.android/avd, ~/ci/android-sdk, android-34) made for it; start with `~/ci/android-sdk/emulator/emulator -avd hf-s25 -port 5600 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect`.
 3. "An update button; the app must not need updating to get the latest images": not started.
 
-**START HERE:** ask the owner one question: may the fixed test build go on their S25 so they can try Ventoy then Add images with a USB stick (only they can plug one in)? Check first that the debug build's signing key matches what's installed there (test-devices skill, s25.md). After a pass: merge battery-5 then ventoy-add-busy (run-checks.sh, --ff-only). Then request 3.
+**START HERE:** ask the owner one question: did the start screen (Labs on, Ventoy drive) and Copy to drive look right on the S25? After their yes: merge battery-5, ventoy-add-busy, layout-fit into main (run-checks.sh, --ff-only). Then request 3.
 
 ## Checked
+- layout-fit after review fixes, 23:28-23:31: `:app:assembleDebug` and `:app:testDebugUnitTest` 244 run, 0 fail; layout-check.sh all 24 screen checks pass. Not verified: the owner looking at it on the S25.
 - ventoy-add-busy (fe47143's code), 23:06-23:08: `:app:assembleDebug` builds; `:app:testDebugUnitTest` 244 run, 0 fail (the bzip2 memory test passed this time, so it fails only sometimes). Not verified: a real phone with a real drive.
 - `python3 -B -m unittest tests.test_preflight`: 6 pass.
 - Android `:app:testDebugUnitTest`: 240 run, 1 fails: ParallelBzip2Test.zerosThatExpandHugelyStayWithinTheMemoryGate (OutOfMemoryError, line 26). Old failure, not this change: main fails it too in the full run (240 run, 1 fails, 22:57), and it passes alone on both main and battery-5 (9 of 9), so it runs out of memory only when the whole suite shares one test process.

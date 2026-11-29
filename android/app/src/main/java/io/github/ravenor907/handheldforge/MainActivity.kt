@@ -717,13 +717,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             StorageLine(catalog)
-            Gap(10)
-            if (hint.isNotEmpty()) {
-                Txt(hint, Forge.hint.copy(color = Forge.Danger))
-                Gap(10)
-            }
         }
         Gap(10)
+        // Problems show right above the button, never scrolled out of sight.
+        if (hint.isNotEmpty()) {
+            Txt(hint, Forge.hint.copy(color = Forge.Danger))
+            Gap(10)
+        }
         val isTool = TOOLS.any { it.id == distroId }
         val ready = ((fileChosen && pickedKind.writable) || isTool || catalog.any { it.id == distroId && it.enabled }) &&
             list.any { it.key == stickKey }
