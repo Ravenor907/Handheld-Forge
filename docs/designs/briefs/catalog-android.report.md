@@ -127,3 +127,11 @@ none
 
 ## Commit(s)
 d213a7220578fd9f30d0f95d9377acbe064f03c3 on catalog-android (not pushed)
+
+
+---
+
+# After the second fix round (coordinator, b0afb39, 06:09 to 06:12)
+- Verifier on d213a72, 06:08 to 06:09: PASS (41 tests in the four classes, 0 failed; CatalogRefreshTest 6.6 s; 117 changed lines; only the four allowed files).
+- Reading the fix, the coordinator found one gap in rule 4f: a match that ran out of time could come back a fraction of a millisecond before the list's deadline, and when it was the last entry nothing looked at the clock again, so the list was kept and saved with the slow pattern in it. New test `aSlowPatternInTheLastEntryRefusesTheFileToo` failed on d213a72 (20 tests, 1 failed, 06:10). Fix: the time left is counted in whole milliseconds before and after every entry (b0afb39). On b0afb39 with `--rerun-tasks`, 06:10 to 06:11: CatalogRefreshTest 20, CatalogTest 8, DownloaderTest 10, VerifyTest 4, 0 failures, 0 errors; the debug build is made. No second verifier run on b0afb39: the landing job runs every test on that exact commit.
+- Layout check on the emulator (`hf-s25`) with b0afb39's build, 06:11 to 06:12: all 24 screen checks pass.
