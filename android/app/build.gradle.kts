@@ -90,7 +90,11 @@ android {
 
     // The whole suite shares one test process; Gradle's default 512 MB ran out during
     // ParallelBzip2Test (its own memory gate is 256 MB) when earlier tests left garbage behind.
-    testOptions.unitTests.all { it.maxHeapSize = "2g" }
+    testOptions.unitTests.all {
+        it.maxHeapSize = "2g"
+        // Off by default: -Pext4.out=<folder> makes Ext4Test write drive images for ci/ext4-check.sh.
+        providers.gradleProperty("ext4.out").orNull?.let { folder -> it.systemProperty("ext4.out", folder) }
+    }
 }
 
 androidComponents {
