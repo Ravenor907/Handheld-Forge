@@ -8,6 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -407,6 +408,20 @@ class NtfsTest {
         assertArrayEquals(ByteArray(512) { 0x5A }, dev.sectors(0, 1))
         assertArrayEquals(ByteArray(64 * 512), dev.sectors(1, 64))
         assertArrayEquals(ByteArray(64 * 512), dev.sectors(2048, 64))
+    }
+
+    @Test
+    fun aNegativeFileSizeAndAnMftOver256MibAreRefused() {
+        refused("These files don't fit on the drive.", GB, files = listOf("a" to -1L))
+        // 262144 records of 1 KiB are 256 MiB: one more file than fits in them.
+        val many = List(262_144 - 24 + 1) { "f%06d".format(it) to 0L }
+        refused("These files don't fit on the drive.", 4 * GB, files = many)
+    }
+
+    @Test
+    fun aMissingUpcaseTableSaysSo() {
+        val e = assertThrows(IOException::class.java) { Ntfs.unpackUpcase(null) }
+        assertEquals("The NTFS table is missing from the app", e.message)
     }
 
     @Test

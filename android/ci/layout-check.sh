@@ -9,8 +9,8 @@
 # and spilled out of its button; CachyOS's title sat lower than its neighbours'.
 # The Labs page (labs-tools) is checked as opened and at each step of scrolling to its end.
 # Regression scenario from the owner's S25, 2026-11-29: FAT32 was nowhere to be found from Format
-# drive. Its confirm screen is checked as opened (exFAT chosen, both formats offered), again after
-# tapping FAT32 (a file can be chosen), and with a file picked.
+# drive. Its confirm screen is checked as opened (exFAT chosen, all four formats offered, a file
+# can be chosen), again after tapping FAT32 (a file can still be chosen), and with a file picked.
 #
 # Usage: android/ci/layout-check.sh <emulator serial> <app-debug.apk>
 set -u

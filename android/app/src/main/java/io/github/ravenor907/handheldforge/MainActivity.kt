@@ -73,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -144,7 +145,7 @@ private fun ventoySteps(secureBoot: Boolean) = listOf(
 /** A file picked to add to a Ventoy drive. */
 private data class Picked(val uri: String, val name: String, val size: Long, val kind: ImageKind)
 
-/** A file picked to put on a FAT32 drive, already checked against the drive it was picked for. */
+/** A file picked to put on a formatted drive, already checked against the drive it was picked for. */
 private data class BiosPick(val stick: String, val uri: String, val file: String, val zip: Boolean, val names: List<String>)
 
 /** Android's file picker, opened in Downloads where Android allows it. */
@@ -167,7 +168,7 @@ private data class VentoyInfo(
     /** Set when the drive's ventoy.json couldn't be read, so boot-next can't be changed safely. */
     val configError: String? = null,
 )
-private val FORMAT = Distro(ForgeService.FORMAT_ID, ForgeService.FORMAT_NAME, "exFAT or FAT32", true, 1, null, emptyList())
+private val FORMAT = Distro(ForgeService.FORMAT_ID, ForgeService.FORMAT_NAME, "exFAT, FAT32, NTFS or ext4", true, 1, null, emptyList())
 private val TOOLS = listOf(VENTOY, FORMAT)
 
 /** Where the Update button's check is. */
@@ -546,8 +547,8 @@ class MainActivity : ComponentActivity() {
             )
             "done-format-fat32" -> Jobs.demo(
                 JobState.Finished(
-                    Outcome.OK, "MSI.ROM", ForgeService.BIOS_NAME, "SanDisk Ultra Fit",
-                    setOf(ForgeService.FLAG_BIOS, ForgeService.FLAG_RELEASED),
+                    Outcome.OK, "MSI.ROM", FORMAT.name, "SanDisk Ultra Fit",
+                    setOf(ForgeService.FLAG_BIOS, DriveFormat.FAT32.name, ForgeService.FLAG_RELEASED),
                 ),
                 lines,
             )
@@ -657,8 +658,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        // Format drive: the format chosen, and for FAT32 the file picked for it, or why it can't be used.
-        var fat32 by rememberSaveable { mutableStateOf(demo == "confirm-format-fat32") }
+        // Format drive: the format chosen, and the file picked for it, or why it can't be used.
+        var driveFormat by rememberSaveable {
+            mutableStateOf(if (demo == "confirm-format-fat32") DriveFormat.FAT32 else DriveFormat.EXFAT)
+        }
         var bios by remember {
             mutableStateOf(
                 if (demo == "confirm-format-fat32") BiosPick("demo1", "content://demo/bios", "E7D25AMS.1C0", false, listOf("E7D25AMS.1C0")) else null,
@@ -756,14 +759,13 @@ class MainActivity : ComponentActivity() {
         // Leaving the confirm screen forgets the choice, the picked file and why the last one couldn't be used.
         LaunchedEffect(confirming) {
             if (!confirming) {
-                fat32 = false
+                driveFormat = DriveFormat.EXFAT
                 bios = null
                 biosError = ""
             }
         }
-        val pickBios = rememberLauncherForActivityResult(PickFromDownloads()) { uri ->
-            val s = stick
-            if (uri == null || s == null) return@rememberLauncherForActivityResult
+        // Checks the file against the drive and the format. [fresh]: just picked, so the name field starts over.
+        fun lookAtFile(uri: Uri, s: Stick, format: DriveFormat, fresh: Boolean) {
             biosError = ""
             biosReading = true
             scope.launch {
@@ -772,21 +774,27 @@ class MainActivity : ComponentActivity() {
                         val (name, size) = ForgeService.describeFile(this@MainActivity, uri)
                         val look = BiosJob.look(
                             { contentResolver.openInputStream(uri) ?: throw java.io.IOException("Couldn't open $name") },
-                            name, size, cacheDir, s.sizeBytes,
+                            name, size, cacheDir, s.sizeBytes, format,
                         )
                         BiosPick(s.key, uri.toString(), name, look.zip, look.names)
                     }
                     // Not if the person has left the screen in the meantime.
                     if (confirming && Jobs.state.value is JobState.Idle) {
                         bios = picked
-                        biosName = picked.file
+                        if (fresh) biosName = picked.file
                     }
                 } catch (e: Exception) {
+                    // A file that can't go on this drive in this format is not kept.
+                    bios = null
                     biosError = e.message ?: "Couldn't read that file"
                 } finally {
                     biosReading = false
                 }
             }
+        }
+        val pickBios = rememberLauncherForActivityResult(PickFromDownloads()) { uri ->
+            val s = stick
+            if (uri != null && s != null) lookAtFile(uri, s, driveFormat, fresh = true)
         }
 
         Box(Modifier.fillMaxSize().background(Forge.Slate).safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
@@ -867,7 +875,7 @@ class MainActivity : ComponentActivity() {
                     } else if (confirming && distro != null && stick != null) {
                         val pick = bios?.takeIf { stick.hasPermission && it.stick == stick.key }
                         val format = if (distroId == ForgeService.FORMAT_ID) {
-                            formatScreen(fat32, pick?.zip, biosReading, stick.sizeBytes)
+                            formatScreen(driveFormat, pick?.zip, biosReading, stick.sizeBytes)
                         } else {
                             null
                         }
@@ -878,8 +886,15 @@ class MainActivity : ComponentActivity() {
                             formatChoice = {
                                 if (format != null) {
                                     FormatChoice(
-                                        format, pick, biosName, biosError, biosReading,
-                                        onFat32 = { fat32 = it },
+                                        format, driveFormat, pick, biosName, biosError, biosReading,
+                                        onFormat = { chosen ->
+                                            // Not while a file is being read: its check is for the format chosen then.
+                                            if (!biosReading && chosen != driveFormat) {
+                                                driveFormat = chosen
+                                                biosError = ""
+                                                pick?.let { lookAtFile(Uri.parse(it.uri), stick, chosen, fresh = false) }
+                                            }
+                                        },
                                         onName = { biosName = it },
                                         onChoose = { pickBios.launch(ForgeService.PICK_TYPES) },
                                         onRemove = { bios = null },
@@ -893,10 +908,10 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
-                            if (format != null && format.job != FormatJob.EXFAT) {
-                                val file = pick?.takeIf { format.job == FormatJob.FAT32_FILE }
+                            if (format != null && format.job != FormatJob.PLAIN_EXFAT) {
+                                val file = pick?.takeIf { format.job == FormatJob.FILE }
                                 ForgeService.startBios(
-                                    this@MainActivity, file?.let { Uri.parse(it.uri) },
+                                    this@MainActivity, driveFormat, file?.let { Uri.parse(it.uri) },
                                     if (file == null || file.zip) "" else biosName.trim(), stick.key, stick.label, stick.sizeBytes,
                                 )
                             } else if (custom) {
@@ -1000,11 +1015,13 @@ class MainActivity : ComponentActivity() {
                 selected = fileChosen, tag = if (fileChosen) "Change" else "", modifier = Modifier.fillMaxWidth(),
             ) { if (fileChosen || pickedName == null) onPickFile() else onDistro(ForgeService.CUSTOM_ID) }
             Gap(10)
+            // Three subtitle lines on both, so titles stay level; taller with a large font so none is cut.
+            val toolHeight = (84 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
             Row(horizontalArrangement = RowGap) {
-                Tile(VENTOY.name, "Multi-boot: many images, one drive", selected = distroId == VENTOY.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
+                Tile(VENTOY.name, "Multi-boot: many images, one drive", selected = distroId == VENTOY.id, subtitleLines = 3, modifier = Modifier.weight(1f).height(toolHeight)) {
                     onDistro(VENTOY.id)
                 }
-                Tile(FORMAT.name, "Empty drive: exFAT or FAT32", selected = distroId == FORMAT.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
+                Tile(FORMAT.name, "Empty drive: exFAT, FAT32, NTFS or ext4", selected = distroId == FORMAT.id, subtitleLines = 3, modifier = Modifier.weight(1f).height(toolHeight)) {
                     onDistro(FORMAT.id)
                 }
             }
@@ -1170,11 +1187,10 @@ class MainActivity : ComponentActivity() {
         // While the stop question is showing, back just dismisses it.
         BackHandler(enabled = askStop) { askStop = false }
 
-        val makingBios = j.distro == ForgeService.BIOS_NAME
+        val formatting = j.distro == FORMAT.name
         Txt(
             when {
-                makingBios -> "Making a BIOS drive on ${j.drive}"
-                j.distro == FORMAT.name -> "Formatting ${j.drive}"
+                formatting -> "Formatting ${j.drive}"
                 j.distro == VENTOY.name -> "Installing Ventoy on ${j.drive}"
                 j.local -> "Writing ${j.distro} to ${j.drive}"
                 else -> "Creating ${j.distro} on ${j.drive}"
@@ -1196,7 +1212,7 @@ class MainActivity : ComponentActivity() {
         HeatBar(overall, active = true)
         Gap(12)
         val (headline, detail) = Progress.describe(j.stage, j.done, j.total, now - j.stageStartMs, j.distro, j.timeLeft, j.local)
-        Txt(if (makingBios) headline.replace("Writing to the drive", "Copying the BIOS files to the drive") else headline, Forge.status)
+        Txt(headline, Forge.status)
         Gap(4)
         Txt(detail, Forge.hint)
         log.lastOrNull()?.let {
@@ -1211,7 +1227,7 @@ class MainActivity : ComponentActivity() {
         if (askStop && !j.stopping) {
             // Stopping mid-write leaves the drive unbootable, so make it a deliberate second tap.
             Banner(
-                if (makingBios) {
+                if (formatting) {
                     "Stop now? A partly made drive can't be used until you make it again."
                 } else if (j.stage >= Stage.WRITE) {
                     "Stop now? The drive is only partly written and won't boot until you create it again."
@@ -1237,28 +1253,30 @@ class MainActivity : ComponentActivity() {
         if (showLog) LogBox(log)
     }
 
-    /** Format drive: exFAT or FAT32, and with FAT32 an optional file to put on the drive. */
+    /** Format drive: the format, and an optional file to put on the drive. */
     @Composable
     private fun FormatChoice(
         format: FormatScreen,
+        chosen: DriveFormat,
         pick: BiosPick?,
         name: String,
         error: String,
         reading: Boolean,
-        onFat32: (Boolean) -> Unit,
+        onFormat: (DriveFormat) -> Unit,
         onName: (String) -> Unit,
         onChoose: () -> Unit,
         onRemove: () -> Unit,
     ) {
-        val fat32 = format.job != FormatJob.EXFAT
         Txt("Format as", Forge.brand)
         Gap(8)
-        Row(horizontalArrangement = RowGap) {
-            Tile("exFAT", "Big files, most devices", selected = !fat32, subtitleLines = 2, modifier = Modifier.weight(1f)) {
-                onFat32(false)
-            }
-            Tile("FAT32", "BIOS updates, older devices", selected = fat32, subtitleLines = 2, modifier = Modifier.weight(1f)) {
-                onFat32(true)
+        DriveFormat.entries.chunked(2).forEachIndexed { i, pair ->
+            if (i > 0) Gap(10)
+            Row(horizontalArrangement = RowGap) {
+                for (f in pair) {
+                    Tile(f.label, f.hint, selected = f == chosen, subtitleLines = 2, modifier = Modifier.weight(1f)) {
+                        onFormat(f)
+                    }
+                }
             }
         }
         Gap(14)
@@ -1275,7 +1293,7 @@ class MainActivity : ComponentActivity() {
             if (pick == null) {
                 QuietButton("Choose file", enabled = !reading, onClick = onChoose)
             } else {
-                QuietButton("Remove file", onClick = onRemove)
+                QuietButton("Remove file", enabled = !reading, onClick = onRemove)
             }
         }
         if (reading) {
@@ -1504,6 +1522,7 @@ class MainActivity : ComponentActivity() {
         val tested = ForgeService.FLAG_TEST in j.flags
         val checked = ForgeService.FLAG_CHECK in j.flags
         val bios = ForgeService.FLAG_BIOS in j.flags
+        val made = DriveFormat.entries.firstOrNull { it.name in j.flags }
         val ventoy = distro?.id == ForgeService.VENTOY_ID
         val ok = j.outcome == Outcome.OK
         val steps = when {
@@ -1550,7 +1569,7 @@ class MainActivity : ComponentActivity() {
                         val released = ForgeService.FLAG_RELEASED in j.flags
                         val eject = "Eject it in Android's storage settings before you unplug it."
                         if (j.message.isBlank()) {
-                            "${j.drive} is now one empty FAT32 drive." + if (released) "" else " $eject"
+                            "${j.drive} is now one empty ${made?.label} drive." + if (released) "" else " $eject"
                         } else {
                             "${j.drive} now holds ${BiosJob.shortNames(j.message.lines())}. " +
                                 if (released) "It's safe to unplug." else eject
@@ -1572,7 +1591,7 @@ class MainActivity : ComponentActivity() {
                 },
                 Forge.hint,
             )
-            if (ok && bios && j.message.isNotBlank()) {
+            if (ok && made == DriveFormat.FAT32 && j.message.isNotBlank()) {
                 Gap(12)
                 Txt("A BIOS flash button needs the exact name the board's manual gives (for example MSI.ROM or GIGABYTE.bin).", Forge.hint)
             }

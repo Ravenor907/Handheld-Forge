@@ -9,59 +9,70 @@ import org.junit.Test
 class FormatChoiceTest {
     private val size = 32_000_000_000L
 
-    private fun screen(fat32: Boolean, zip: Boolean? = null, reading: Boolean = false, drive: Long? = size) =
-        formatScreen(fat32, zip, reading, drive)
+    private fun screen(format: DriveFormat, zip: Boolean? = null, reading: Boolean = false, drive: Long? = size) =
+        formatScreen(format, zip, reading, drive)
 
     @Test
-    fun exfatHidesTheFileRowAndIgnoresAPickedFile() {
-        for (zip in listOf(null, true, false)) {
-            val s = screen(fat32 = false, zip = zip)
-            assertEquals(FormatJob.EXFAT, s.job)
-            assertFalse(s.fileRow)
-            assertFalse(s.nameField)
-            assertTrue(s.eraseOn)
-        }
+    fun theFourFormatsAreOfferedInOrder() {
+        assertEquals(listOf("exFAT", "FAT32", "NTFS", "ext4"), DriveFormat.entries.map { it.label })
+        assertEquals(
+            listOf("Big files, most devices", "BIOS updates, older devices", "Windows PCs", "Linux PCs"),
+            DriveFormat.entries.map { it.hint },
+        )
     }
 
     @Test
-    fun fat32ShowsTheFileRow() {
-        val s = screen(fat32 = true)
-        assertEquals(FormatJob.FAT32_EMPTY, s.job)
-        assertTrue(s.fileRow)
-        assertFalse(s.nameField)
-        assertTrue(s.eraseOn)
+    fun everyFormatShowsTheFileRow() {
+        for (f in DriveFormat.entries) {
+            val s = screen(f)
+            assertTrue(f.label, s.fileRow)
+            assertFalse(s.nameField)
+            assertTrue(s.eraseOn)
+            assertEquals(if (f == DriveFormat.EXFAT) FormatJob.PLAIN_EXFAT else FormatJob.EMPTY, s.job)
+        }
     }
 
     @Test
     fun aSingleFileShowsTheNameFieldAndAZipDoesNot() {
-        val single = screen(fat32 = true, zip = false)
-        assertEquals(FormatJob.FAT32_FILE, single.job)
-        assertTrue(single.nameField)
-        val zip = screen(fat32 = true, zip = true)
-        assertEquals(FormatJob.FAT32_FILE, zip.job)
-        assertFalse(zip.nameField)
-    }
-
-    @Test
-    fun theEraseButtonIsOffWhileAFileIsReadOrTheSizeIsUnknown() {
-        assertFalse(screen(fat32 = true, reading = true).eraseOn)
-        assertFalse(screen(fat32 = true, drive = null).eraseOn)
-        // Plain formatting doesn't wait for either.
-        assertTrue(screen(fat32 = false, reading = true).eraseOn)
-        assertTrue(screen(fat32 = false, drive = null).eraseOn)
-    }
-
-    @Test
-    fun theWarningNamesFat32AndThe32GbRuleOnlyForFat32() {
-        for (zip in listOf(null, true, false)) {
-            val w = screen(fat32 = true, zip = zip).warning
-            assertTrue(w, "FAT32" in w && "32 GB" in w && "left unformatted" in w)
+        for (f in DriveFormat.entries) {
+            val single = screen(f, zip = false)
+            assertEquals(FormatJob.FILE, single.job)
+            assertTrue(single.nameField)
+            val zip = screen(f, zip = true)
+            assertEquals(FormatJob.FILE, zip.job)
+            assertFalse(zip.nameField)
         }
-        val ex = screen(fat32 = false).warning
+    }
+
+    @Test
+    fun theEraseButtonIsOffWhileAFileIsReadForEveryFormat() {
+        for (f in DriveFormat.entries) {
+            for (zip in listOf(null, true, false)) assertFalse(f.label, screen(f, zip = zip, reading = true).eraseOn)
+        }
+    }
+
+    @Test
+    fun anUnknownSizeTurnsTheButtonOffExceptForPlainExfat() {
+        for (f in DriveFormat.entries) {
+            assertFalse(screen(f, zip = false, drive = null).eraseOn)
+            assertEquals(f == DriveFormat.EXFAT, screen(f, drive = null).eraseOn)
+        }
+    }
+
+    @Test
+    fun theWarningNamesTheFormatAndThe32GbRuleOnlyForFat32() {
+        for (f in DriveFormat.entries) {
+            for (zip in listOf(null, true, false)) {
+                val w = screen(f, zip = zip).warning
+                assertTrue(w, w.startsWith("Everything on it will be erased") && f.label in w)
+                assertEquals(w, f == DriveFormat.FAT32, "32 GB" in w && "left unformatted" in w)
+                assertEquals(w, listOf(f), DriveFormat.entries.filter { it.label in w })
+            }
+        }
         assertEquals(
             "Everything on it will be erased, leaving one empty exFAT drive named USB DRIVE that works on Windows, Mac, Linux and Android.",
-            ex,
+            screen(DriveFormat.EXFAT).warning,
         )
-        assertFalse("FAT32" in ex || "32 GB" in ex)
+        assertFalse("empty" in screen(DriveFormat.EXFAT, zip = false).warning)
     }
 }

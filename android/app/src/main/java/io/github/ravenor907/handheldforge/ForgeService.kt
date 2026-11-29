@@ -24,7 +24,10 @@ import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.CorruptImageException
 import io.github.ravenor907.handheldforge.core.Distro
 import io.github.ravenor907.handheldforge.core.DriveTest
+import io.github.ravenor907.handheldforge.core.ExFatFiles
+import io.github.ravenor907.handheldforge.core.Ext4
 import io.github.ravenor907.handheldforge.core.Fat32
+import io.github.ravenor907.handheldforge.core.Ntfs
 import io.github.ravenor907.handheldforge.core.LogFn
 import io.github.ravenor907.handheldforge.core.StageFn
 import io.github.ravenor907.handheldforge.core.WriteException
@@ -44,7 +47,10 @@ import io.github.ravenor907.handheldforge.usb.UsbSticks
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.security.SecureRandom
+import java.time.Instant
 import java.time.LocalDateTime
+import java.util.UUID
 import kotlin.random.Random
 
 /** Runs download, verify, write and read-back in the foreground so the phone can sleep the screen. */
@@ -68,6 +74,7 @@ class ForgeService : Service() {
                 distroId == IMPORT_ID -> runImport(intent.getStringArrayListExtra(EXTRA_URIS).orEmpty().map { Uri.parse(it) }, stickKey)
                 distroId == TEST_ID -> runTest(stickKey)
                 distroId == BIOS_ID -> runBios(
+                    intent.getStringExtra(EXTRA_FORMAT).orEmpty(),
                     file, intent.getStringExtra(EXTRA_NAME).orEmpty(), stickKey, intent.getLongExtra(EXTRA_BYTES, -1L),
                 )
                 distroId == CHECK_ID -> runCheck(intent.getStringExtra(EXTRA_CHECK_DISTRO), file, stickKey)
@@ -211,8 +218,11 @@ class ForgeService : Service() {
         }
     }
 
-    /** A FAT32 drive: empty ([uri] null), or holding a file or everything in a zip (a BIOS update, say). */
-    private fun runBios(uri: Uri?, newName: String, stickKey: String, expectedBytes: Long) {
+    /**
+     * Format drive as [formatName]: empty ([uri] null), or holding a file or everything in a zip (a
+     * BIOS update, say). exFAT with no file is [runTool]'s.
+     */
+    private fun runBios(formatName: String, uri: Uri?, newName: String, stickKey: String, expectedBytes: Long) {
         val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HandheldForge:write")
         wake.acquire(60 * 60 * 1000L)
@@ -222,6 +232,7 @@ class ForgeService : Service() {
                 Jobs.progress(st, d, t)
                 maybeNotify(st, d, t)
             }
+            val format = DriveFormat.valueOf(formatName)
             val (picked, size) = if (uri == null) "" to -1L else describeFile(this, uri)
             val sticks = UsbSticks(this)
             val result = BiosJob.run(
@@ -235,11 +246,11 @@ class ForgeService : Service() {
                         use(s.disk)
                     }
                 },
-                stage, Jobs::log, { Jobs.cancelRequested }, verify = !Labs.skipCheck(this), onErase = { erased = true },
+                stage, Jobs::log, { Jobs.cancelRequested }, verify = !Labs.skipCheck(this), onErase = { erased = true }, format = format,
             )
             Jobs.finish(
                 Outcome.OK, result.names.joinToString("\n"),
-                if (result.released) setOf(FLAG_BIOS, FLAG_RELEASED) else setOf(FLAG_BIOS),
+                setOfNotNull(FLAG_BIOS, format.name, FLAG_RELEASED.takeIf { result.released }),
             )
             done("The drive is formatted")
         } catch (e: CancelledException) {
@@ -632,24 +643,26 @@ class ForgeService : Service() {
         }
 
         const val BIOS_ID = "bios-drive"
-        /** The job's name when files go on the FAT32 drive; with none it's [FORMAT_NAME]. */
-        const val BIOS_NAME = "BIOS update drive"
         const val FORMAT_NAME = "Format drive"
         const val FLAG_BIOS = "bios"
-        /** The BIOS drive was let go of cleanly, so it can be unplugged. */
+        /** The formatted drive was let go of cleanly, so it can be unplugged. */
         const val FLAG_RELEASED = "released"
         const val EXTRA_NAME = "name"
         const val EXTRA_BYTES = "bytes"
+        const val EXTRA_FORMAT = "format"
 
         /**
-         * Format as FAT32 (erases the drive), then copy [uri] onto it unless it's null. [name] is what a
+         * Format as [format] (erases the drive), then copy [uri] onto it unless it's null. [name] is what a
          * single file is called there, [driveBytes] the size of the drive that was confirmed (null:
          * unknown, so the job refuses).
          */
-        fun startBios(context: Context, uri: Uri?, name: String, stickKey: String, stickLabel: String, driveBytes: Long?) {
-            Jobs.begin(if (uri == null) FORMAT_NAME else BIOS_NAME, stickLabel, local = true)
+        internal fun startBios(
+            context: Context, format: DriveFormat, uri: Uri?, name: String, stickKey: String, stickLabel: String, driveBytes: Long?,
+        ) {
+            Jobs.begin(FORMAT_NAME, stickLabel, local = true)
             val i = Intent(context, ForgeService::class.java)
                 .putExtra(EXTRA_DISTRO, BIOS_ID)
+                .putExtra(EXTRA_FORMAT, format.name)
                 .putExtra(EXTRA_STICK, stickKey)
                 .putExtra(EXTRA_NAME, name)
                 .putExtra(EXTRA_BYTES, driveBytes ?: -1L)
@@ -756,7 +769,7 @@ class ForgeService : Service() {
     }
 }
 
-/** The FAT32 drive job, apart from Android so it can be tested with a file as the drive. */
+/** The Format drive job with a format or file of its own, apart from Android so it can be tested with a file as the drive. */
 internal object BiosJob {
     /** [released]: the drive was closed cleanly after writing, so it's safe to unplug. */
     class Done(val names: List<String>, val released: Boolean)
@@ -810,15 +823,44 @@ internal object BiosJob {
         }
     }
 
-    private fun plan(sources: Fat32.Sources, driveBytes: Long, sector: Int) =
-        Fat32.plan(driveBytes, sector, sources.files, Random.nextInt(), Random.nextInt(), LocalDateTime.now())
+    /** The names that will be on the drive, and what writes it. Refusals come from here, before any write. */
+    private class Planned(val names: List<String>, val write: (BlockDevice, StageFn, LogFn, () -> Boolean, Boolean) -> Unit)
+
+    private fun plan(format: DriveFormat, s: Fat32.Sources, driveBytes: Long, sector: Int): Planned = when (format) {
+        DriveFormat.EXFAT -> ExFatFiles.plan(driveBytes, sector, s.files).let { kept ->
+            Planned(kept.map { it.name }) { dev, stage, log, cancel, verify ->
+                ExFatFiles.write(dev, kept, s.openers, stage, log, cancel, verify)
+            }
+        }
+        DriveFormat.FAT32 -> Fat32.plan(driveBytes, sector, s.files, Random.nextInt(), Random.nextInt(), LocalDateTime.now()).let { p ->
+            Planned(p.files.map { it.name }) { dev, stage, log, cancel, verify ->
+                Fat32.write(dev, p, s.openers, stage, log, cancel, verify)
+            }
+        }
+        DriveFormat.NTFS -> Ntfs.plan(driveBytes, sector, s.files, SecureRandom().nextLong(), Instant.now()).let { p ->
+            Planned(p.files.map { it.name }) { dev, stage, log, cancel, verify ->
+                Ntfs.write(dev, p, s.openers, stage, log, cancel, verify)
+            }
+        }
+        DriveFormat.EXT4 -> Ext4.plan(driveBytes, sector, s.files, UUID.randomUUID(), Instant.now()).let { p ->
+            Planned(p.files.map { it.name }) { dev, stage, log, cancel, verify ->
+                Ext4.write(dev, p, s.openers, stage, log, cancel, verify)
+            }
+        }
+    }
 
     /** Before asking to erase: what would go on the drive. A file that can't be used or doesn't fit is refused. */
-    fun look(open: () -> InputStream, name: String, size: Long, cache: File, driveBytes: Long?): Look =
-        withSources(open, name, size, cache, { false }) { s, zip ->
-            // The drive's sector size isn't known here; the job plans again with the real one.
-            Look(zip, driveBytes?.let { d -> plan(s, d, 512).files.map { it.name } } ?: s.files.map { it.first })
-        }
+    fun look(
+        open: () -> InputStream,
+        name: String,
+        size: Long,
+        cache: File,
+        driveBytes: Long?,
+        format: DriveFormat = DriveFormat.FAT32,
+    ): Look = withSources(open, name, size, cache, { false }) { s, zip ->
+        // The drive's sector size isn't known here; the job plans again with the real one.
+        Look(zip, driveBytes?.let { d -> plan(format, s, d, 512).names } ?: s.files.map { it.first })
+    }
 
     /** What a job that stopped or failed left behind. */
     fun driveState(erased: Boolean): String =
@@ -849,6 +891,7 @@ internal object BiosJob {
         verify: Boolean,
         /** Called as the drive is about to change. */
         onErase: () -> Unit = {},
+        format: DriveFormat = DriveFormat.FAT32,
     ): Done = withSources(open, name, size, cache, cancel) { s, _ ->
         var names: List<String>? = null
         var released = true
@@ -858,15 +901,15 @@ internal object BiosJob {
                 if (dev.sizeBytes != expectedBytes) {
                     throw IOException("This isn't the drive you confirmed. Check the drive and start again.")
                 }
-                val p = plan(s, dev.sizeBytes, dev.blockSize)
+                val p = plan(format, s, dev.sizeBytes, dev.blockSize)
                 val watched = object : BlockDevice by dev {
                     override fun write(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {
                         onErase()
                         dev.write(lba, blocks, buf, offset)
                     }
                 }
-                Fat32.write(watched, p, s.openers, stage, log, cancel, verify)
-                names = p.files.map { it.name }
+                p.write(watched, stage, log, cancel, verify)
+                names = p.names
             }
         } catch (e: Exception) {
             if (names == null) throw e

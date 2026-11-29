@@ -20,6 +20,7 @@ object Ntfs {
     private const val CLUSTER = 4096
     private const val INDEX_BLOCK = 4096
     private const val MIN_DRIVE = 64 * MIB
+    private const val MAX_MFT = 256 * MIB // built in memory
     private const val MAX_DRIVE = 1L shl 41 // 2 TiB, at any sector size
     private const val TAIL = 33 // sectors at the drive's end, where an old GPT keeps its copy
     private const val LABEL = "USB DRIVE"
@@ -131,9 +132,10 @@ object Ntfs {
     // ---------------------------------------------------------------- names and order
 
     /** $UpCase as Windows has it (65536 upper-case code units), kept zlib-compressed. */
-    private val upcaseBytes: ByteArray by lazy {
-        InflaterInputStream(Ntfs::class.java.getResourceAsStream("/ntfs_upcase.bin")!!).use { it.readBytes() }
-    }
+    private val upcaseBytes: ByteArray by lazy { unpackUpcase(Ntfs::class.java.getResourceAsStream("/ntfs_upcase.bin")) }
+
+    internal fun unpackUpcase(packed: InputStream?): ByteArray =
+        InflaterInputStream(packed ?: throw IOException("The NTFS table is missing from the app")).use { it.readBytes() }
 
     private val upcaseTable: CharArray by lazy {
         CharArray(0x10000).also { le(upcaseBytes).asCharBuffer().get(it) }
@@ -464,6 +466,7 @@ object Ntfs {
         val records = up(FIRST_FILE + kept.size, maxOf(1, CLUSTER / rec))
         val mftBitsSize = up((records + 7) / 8, 8)
         val mftBitsClusters = maxOf(2, up(mftBitsSize, CLUSTER) / CLUSTER)
+        require(records.toLong() * rec <= MAX_MFT) { NO_FIT }
         val mftClusters = (up(records.toLong() * rec, CLUSTER.toLong()) / CLUSTER).toInt()
         val mirrorSize = maxOf(CLUSTER, 4 * rec)
         val logSize = ((if (partition < 1024 * MIB) 2 else 4) * MIB).toInt()
@@ -484,7 +487,7 @@ object Ntfs {
 
         // Each size is checked on its own first, so that the sum can't wrap around.
         val need = kept.map {
-            require(it.size <= driveBytes) { NO_FIT }
+            require(it.size in 0..driveBytes) { NO_FIT }
             (it.size + CLUSTER - 1) / CLUSTER
         }
         var wanted = indexAt

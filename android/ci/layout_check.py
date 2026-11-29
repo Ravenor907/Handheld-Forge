@@ -2,6 +2,8 @@
 import re
 import sys
 
+FORMATS = ("exFAT", "FAT32", "NTFS", "ext4")
+
 
 def nodes(xml):
     for m in re.finditer(r"<node [^>]*>", xml):
@@ -41,19 +43,22 @@ def top_bar(all_nodes, width, dp, font):
 
 
 def format_screen(demo, found, after_tap, dp, font):
-    """Format drive's confirm screen: both formats offered, FAT32 can take a file, no label cut."""
+    """Format drive's confirm screen: all four formats offered, each can take a file, no label cut."""
     problems = []
     views = [found]
     if demo == "confirm-format":
-        if "exFAT" not in found or "FAT32" not in found:
-            problems.append("the Format drive screen offers no FAT32")
+        if any(name not in found for name in FORMATS):
+            problems.append("the Format drive screen is missing a format")
+        # As opened, exFAT is chosen.
+        if "Choose file" not in found:
+            problems.append('"Choose file" is not on the exFAT screen')
         # The dump after tapping FAT32: no file is picked, so one can be chosen.
         views += after_tap
         if not after_tap or "Choose file" not in after_tap[0]:
             problems.append('"Choose file" is not on the FAT32 screen')
         elif "Erase and format" not in after_tap[0]:
             problems.append('"Erase and format" is not on the FAT32 screen')
-    for label in ("Go back", "exFAT", "FAT32", "Choose file", "Remove file", "Erase and format"):
+    for label in ("Go back", *FORMATS, "Choose file", "Remove file", "Erase and format"):
         # One line is at most about 30 dp at font 1.0, two lines about 40 or more.
         heights = [d[label][3] - d[label][1] for d in views if label in d]
         if heights and max(heights) > 30 * font * dp:

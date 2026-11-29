@@ -297,9 +297,9 @@ object Fat32 {
             throw IllegalArgumentException(DAMAGED, e)
         }
         require(found.isNotEmpty()) { "The zip has no files in it." }
-        require(found.none { it.generalPurposeBit.usesEncryption() }) { "The zip is password protected. Unpack it and pick the BIOS file." }
+        require(found.none { it.generalPurposeBit.usesEncryption() }) { "The zip is password protected. Unpack it and pick the file." }
         require(found.all { it.method == ZipEntry.STORED || it.method == ZipEntry.DEFLATED }) {
-            "This kind of zip can't be opened here. Unpack it and pick the BIOS file."
+            "This kind of zip can't be opened here. Unpack it and pick the file."
         }
         return Sources(
             found.map { it.name.replace('\\', '/').substringAfterLast('/') to it.size },

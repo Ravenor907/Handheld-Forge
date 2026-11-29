@@ -4,10 +4,15 @@ import io.github.ravenor907.handheldforge.core.BlockDevice
 import io.github.ravenor907.handheldforge.core.BulkOnly
 import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.DriveGate
+import io.github.ravenor907.handheldforge.core.ExFatVolume
+import io.github.ravenor907.handheldforge.core.Ext4
 import io.github.ravenor907.handheldforge.core.FakeUsbDrive
 import io.github.ravenor907.handheldforge.core.Fat32
 import io.github.ravenor907.handheldforge.core.FileDisk
+import io.github.ravenor907.handheldforge.core.Ntfs
+import io.github.ravenor907.handheldforge.core.PlainDrive
 import io.github.ravenor907.handheldforge.core.ScsiDisk
+import io.github.ravenor907.handheldforge.core.Stage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +25,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.time.Instant
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.random.Random
@@ -289,6 +296,164 @@ class BiosJobTest {
             assertFalse(erased)
             assertUntouched()
             assertDriveFree()
+        }
+    }
+
+    private fun runAs(
+        format: DriveFormat,
+        file: ByteArray?,
+        name: String = "MSI.ROM",
+        dev: BlockDevice = disk,
+        expected: Long = dev.sizeBytes,
+        verify: Boolean = true,
+        onErase: () -> Unit = {},
+    ) = BiosJob.run(
+        file?.let { b -> { ByteArrayInputStream(b) } }, name, file?.size?.toLong() ?: -1L, cache, expected,
+        { use -> gate.enter("stick", 0)!!.use { use(dev) } },
+        { _, _, _ -> }, {}, { false }, verify = verify, onErase = onErase, format = format,
+    )
+
+    /** NTFS needs at least 64 MiB of drive, which [disk] has. */
+    private fun bytesAt(offset: Long, n: Int): ByteArray {
+        val all = ByteArray((n + 511) / 512 * 512)
+        disk.read(offset / 512, all.size / 512, all)
+        return all.copyOf(n)
+    }
+
+    @Test
+    fun anNtfsDriveWithAndWithoutAFile() {
+        for (file in listOf(null, rom)) {
+            var erased = false
+            val done = runAs(DriveFormat.NTFS, file, onErase = { erased = true })
+            val names = if (file == null) emptyList() else listOf("MSI.ROM")
+            assertEquals(names, done.names)
+            assertTrue(erased && done.released)
+            val back = Ntfs.readVolume(disk)
+            assertEquals(names, back.map { it.name })
+            if (file != null) {
+                val planned = Ntfs.plan(disk.sizeBytes, 512, listOf("MSI.ROM" to file.size.toLong()), 1, Instant.now())
+                assertEquals(planned.files.single().offset, back.single().offset)
+                assertArrayEquals(file, bytesAt(back.single().offset, file.size))
+            }
+            assertDriveFree()
+            assertCacheEmpty()
+        }
+    }
+
+    @Test
+    fun anExt4DriveWithAndWithoutAFile() {
+        for (file in listOf(null, rom)) {
+            var erased = false
+            val done = runAs(DriveFormat.EXT4, file, onErase = { erased = true })
+            val names = if (file == null) emptyList() else listOf("MSI.ROM")
+            assertEquals(names, done.names)
+            assertTrue(erased && done.released)
+            assertEquals(names.map { Ext4.Entry(it, rom.size.toLong()) }, Ext4.readVolume(disk))
+            if (file != null) {
+                val planned = Ext4.plan(disk.sizeBytes, 512, listOf("MSI.ROM" to file.size.toLong()), UUID(1, 2), Instant.now())
+                assertArrayEquals(file, bytesAt(planned.files.single().offset, file.size))
+            }
+            assertDriveFree()
+            assertCacheEmpty()
+        }
+    }
+
+    private fun exfatFiles(): Map<String, ByteArray> {
+        val v = ExFatVolume.open(disk, PlainDrive.START)
+        return v.files().associate { it.name to v.readFile(it.name, 1 shl 20)!! }
+    }
+
+    @Test
+    fun anExfatDriveWithASingleFileUnderTheConfirmedName() {
+        for (verify in listOf(true, false)) {
+            var erased = false
+            val done = runAs(DriveFormat.EXFAT, rom, verify = verify, onErase = { erased = true })
+            assertEquals(listOf("MSI.ROM"), done.names)
+            assertTrue(erased && done.released)
+            val back = exfatFiles()
+            assertEquals(setOf("MSI.ROM"), back.keys)
+            assertArrayEquals(rom, back.getValue("MSI.ROM"))
+            assertDriveFree()
+        }
+    }
+
+    @Test
+    fun anExfatDriveGetsEveryFileOfAZipOnce() {
+        val bytes = zip("bios/GIGABYTE.bin" to rom, "readme.txt" to note, "x/README.TXT" to rom, "empty" to ByteArray(0))
+        val done = runAs(DriveFormat.EXFAT, bytes, name = "board.zip")
+        assertEquals(listOf("GIGABYTE.bin", "readme.txt", "empty"), done.names)
+        val back = exfatFiles()
+        assertArrayEquals(rom, back.getValue("GIGABYTE.bin"))
+        assertArrayEquals(note, back.getValue("readme.txt"))
+        assertEquals(0, back.getValue("empty").size)
+        assertDriveFree()
+        assertCacheEmpty()
+    }
+
+    @Test
+    fun anExfatReadBackCatchesABadDrive() {
+        // The drive loses the file's data: every read of the written sectors comes back changed.
+        var checking = false
+        val bad = object : BlockDevice by disk {
+            override fun read(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {
+                disk.read(lba, blocks, buf, offset)
+                if (checking && blocks > 500) buf[offset] = (buf[offset] + 1).toByte()
+            }
+        }
+        assertThrows(IOException::class.java) {
+            BiosJob.run(
+                { ByteArrayInputStream(rom) }, "a.rom", rom.size.toLong(), cache, bad.sizeBytes, { use -> use(bad) },
+                { stage, _, _ -> if (stage == Stage.CHECK) checking = true }, {}, { false }, verify = true,
+                format = DriveFormat.EXFAT,
+            )
+        }
+    }
+
+    @Test
+    fun filesThatDontFitOrDriveOfAnotherSizeLeaveEveryFormatUntouched() {
+        for (format in DriveFormat.entries) {
+            var erased = false
+            val e = assertThrows(IllegalArgumentException::class.java) {
+                BiosJob.run(
+                    { ByteArrayInputStream(rom) }, "huge.rom", 100L shl 20, cache, disk.sizeBytes, { use -> use(disk) },
+                    { _, _, _ -> }, {}, { false }, verify = true, onErase = { erased = true }, format = format,
+                )
+            }
+            assertTrue(e.message, e.message!!.contains("don't fit"))
+            val other = assertThrows(IOException::class.java) {
+                runAs(format, rom, expected = disk.sizeBytes + 512, onErase = { erased = true })
+            }
+            assertEquals("This isn't the drive you confirmed. Check the drive and start again.", other.message)
+            assertFalse(erased)
+            assertUntouched()
+            assertDriveFree()
+            assertCacheEmpty()
+        }
+    }
+
+    @Test
+    fun aDamagedFileIsNoticedBeforeAnExfatDriveIsErased() {
+        var erased = false
+        assertThrows(IOException::class.java) {
+            // Shorter than its size says: the file changed after it was picked.
+            BiosJob.run(
+                { ByteArrayInputStream(note) }, "a.rom", 1000, cache, disk.sizeBytes, { use -> use(disk) },
+                { _, _, _ -> }, {}, { false }, verify = true, onErase = { erased = true }, format = DriveFormat.EXFAT,
+            )
+        }
+        assertFalse(erased)
+        assertUntouched()
+    }
+
+    @Test
+    fun thePickedFileIsCheckedAgainstTheChosenFormat() {
+        fun look(format: DriveFormat, size: Long) =
+            BiosJob.look({ ByteArrayInputStream(rom) }, "a.iso", size, cache, 64_000_000_000, format)
+        // 5 GB: too big a file for FAT32, fine on the others.
+        assertThrows(IllegalArgumentException::class.java) { look(DriveFormat.FAT32, 5_000_000_000) }
+        for (format in listOf(DriveFormat.EXFAT, DriveFormat.NTFS, DriveFormat.EXT4)) {
+            assertEquals(listOf("a.iso"), look(format, 5_000_000_000).names)
+            assertThrows(IllegalArgumentException::class.java) { look(format, 70_000_000_000) }
         }
     }
 }
