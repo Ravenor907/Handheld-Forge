@@ -20,6 +20,9 @@ I tap Format drive and pick my drive. On the next screen I choose exFAT, FAT32, 
 4. **Working and done screens:** "Formatting <drive>", then "Drive formatted" and "<drive> is now one empty <format> drive." or the line naming the files on it. The BIOS flash hint only with FAT32.
 5. **Pure function** (`FormatScreen.kt`) takes the format as one of four values and returns the warning, which rows show and whether the button is on.
 
+6. **From the review of `ntfs-android` (10:48), in `core/Ntfs.kt` (you may edit it for these, with tests):** loading `ntfs_upcase.bin` throws a plain `IOException("The NTFS table is missing from the app")` instead of `!!`; `plan` refuses a negative file size and refuses (with the "don't fit" message) a plan whose MFT would pass 256 MiB; on a drive near 2 TB the 64 MiB cluster bitmap is the biggest single array: if `runtime.maxMemory()` on the S25 class (heap limit 512 MB) leaves room, keep it, else write the bitmap region in pieces (bytes unchanged; the golden test must still pass). Say which in the report.
+7. The zip messages of `Fat32.sourcesFor` that say "BIOS file" become neutral ("the file", "the zip"), since every format uses them now.
+
 ## Done, as checks (write the tests first; say in the report how each new test failed before the change)
 1. `FormatChoiceTest`: each of the four formats shows the file row; the warning names the format; the 32 GB sentence only for FAT32; button off while reading for each.
 2. Job tests (on an in-memory block device, like `BiosJobTest`): for each of NTFS and ext4, with and without a file, the drive holds what the writer's `plan` says and `readVolume` lists the file; exFAT with a file: `ExFatVolume` lists the file and its bytes match; size mismatch writes nothing; the gate is free afterwards.
