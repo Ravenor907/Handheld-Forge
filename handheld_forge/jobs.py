@@ -1,9 +1,10 @@
 """Everything the desktop app does to a drive besides making a system's boot drive: your own
 image file, Format drive, Ventoy (install, add images, starts on its own, remove) and the Labs
-tools. Same jobs, wording and checks as the Android app.
+tools (drive test, drive check, BIOS update drive). Same jobs, wording and checks as the Android app.
 
 Two ways in. Jobs that rewrite the whole drive (Ventoy install, your own file, the drive test,
-checking a drive, and Format when udisks can't) open it through udisks, which shows the
+checking a drive, the BIOS drive, and Format when
+udisks can't) open it through udisks, which shows the
 desktop's password window once. Jobs on Ventoy's files mount its exFAT partition through udisks
 like a file manager does, with no password, and read each file back from the drive, not memory.
 """
@@ -23,9 +24,10 @@ import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from . import drivetest, exfat, rawwrite, ventoy, ventoy_config
+from . import drivetest, exfat, fat32, rawwrite, ventoy, ventoy_config
 from .blockdev import FdDisk, cancelled
 from .download import cache_dir
 from .drives import Drive
@@ -701,3 +703,47 @@ def check_drive(
             dev.close()
 
     return rawwrite.with_drive(drive, work, stage, log, cancel, udisks, eject=False, **open_kw)
+
+
+def _bios_plan(files, sector: int, blocks: int) -> fat32.Plan:
+    volume_id, disk_id = (int.from_bytes(os.urandom(4), "little") for _ in range(2))
+    return fat32.plan(blocks * sector, sector, files, volume_id, disk_id, datetime.now())
+
+
+def bios_files(drive: Drive, path: Path, name: str | None = None):
+    """What would go on the BIOS drive: ((name, size) list, one opener per file). Refuses a file
+    that can't be used or doesn't fit, without touching the drive."""
+    files, sources = fat32.sources_for(path, name)
+    _bios_plan(files, 512, drive.size // 512)  # planned again with the drive's real sector size
+    return files, sources
+
+
+def bios_drive(
+    drive: Drive,
+    path: Path,
+    name: str | None = None,
+    stage: StageFn = _noop,
+    log: LogFn = print,
+    cancel: threading.Event | None = None,
+    udisks: UDisks | None = None,
+    verify: bool = True,
+    **open_kw,
+) -> list[str]:
+    """Labs: one FAT32 partition under 32 GB holding a BIOS file (under `name`) or everything in
+    the maker's zip, read back and ejected. Returns the names on the drive."""
+    log_drive(drive, log)
+    files, sources = bios_files(drive, path, name)
+
+    def work(fd: int) -> list[str]:
+        dev = FdDisk(fd, drive.path)
+        try:
+            p = _bios_plan(files, dev.block_size, dev.block_count)
+            stage("write", 0, 0)  # the files are read through first; no password is awaited now
+            fat32.write(dev, p, sources, stage, log, cancel, verify)
+            return [f.name for f in p.files]
+        finally:
+            dev.close()
+
+    names = rawwrite.with_drive(drive, work, stage, log, cancel, udisks, **open_kw)
+    stage("done", 1, 1)
+    return names

@@ -261,6 +261,25 @@ def cmd_check_drive(a: argparse.Namespace) -> int:
     return 0 if at is None else 2
 
 
+def cmd_bios(a: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from . import jobs
+    if not _labs_on():
+        return 1
+    drive = _drive(a.device)
+    if drive is None:
+        return 1
+    path = Path(a.file)
+    jobs.bios_files(drive, path, a.name)  # refuse before asking to erase
+    if not _erase_ok(a, drive, "to make a BIOS update drive."):
+        return 1
+    names = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
+    print(f"\nReady. On the drive: {', '.join(names)}")
+    print("A BIOS flash button needs the exact name the board's manual gives (e.g. MSI.ROM).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -304,6 +323,11 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("check-drive", help="Labs: compare a drive with an image without writing")
     s.add_argument("--device", required=True)
     s.add_argument("file")
+    s = sub.add_parser("bios", help="Labs: make a BIOS update drive (erases it)")
+    s.add_argument("--device", required=True)
+    s.add_argument("file", help="the BIOS file, or the maker's zip")
+    s.add_argument("--name", help="name on the drive for a single file")
+    s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
     s = sub.add_parser("update", help="update Handheld Forge to the latest version")
     s.add_argument("--force", action="store_true", help="reinstall even if already up to date")
     s.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)
@@ -332,7 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return {"distros": cmd_distros, "drives": cmd_drives, "download": cmd_download,
                 "create": cmd_create, "write": cmd_write, "format": cmd_format, "ventoy": cmd_ventoy,
-                "labs": cmd_labs, "test-drive": cmd_test_drive, "check-drive": cmd_check_drive}[a.cmd](a)
+                "labs": cmd_labs, "test-drive": cmd_test_drive, "check-drive": cmd_check_drive,
+                "bios": cmd_bios}[a.cmd](a)
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         return 130

@@ -22,7 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout, QLabel,
-    QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
+    QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -75,6 +75,11 @@ QPushButton[role="quiet"] {{
 QPushButton[role="quiet"]:hover, QPushButton[role="quiet"]:focus {{
     color: {BONE.name()}; border-color: {ASH.name()};
 }}
+QLineEdit {{
+    background: {IRON.name()}; border: 1px solid {SEAM.name()}; border-radius: 10px;
+    padding: 10px 12px; font-size: 15px;
+}}
+QLineEdit:focus {{ border-color: {MOLTEN_A.name()}; }}
 QPlainTextEdit {{
     background: {IRON.name()}; border: none; border-radius: 10px; padding: 8px;
     color: {ASH.name()}; font-family: monospace; font-size: 12px;
@@ -710,8 +715,8 @@ class StorageLine(QWidget):
 # ---------------------------------------------------------------- worker
 
 SYSTEM, FILE, VENTOY, FORMAT = "system", "file", "ventoy", "format"
-IMPORT, TEST, CHECK = "import", "test", "check"
-RAW_JOBS = {FILE, VENTOY, TEST, CHECK}
+IMPORT, TEST, CHECK, BIOS = "import", "test", "check", "bios"
+RAW_JOBS = {FILE, VENTOY, TEST, CHECK, BIOS}
 
 
 def ventoy_steps(secure_boot: bool) -> list[str]:
@@ -780,6 +785,9 @@ class Worker(QObject):
             return jobs.test_drive(self.drive, st, lg, c)
         if self.job == CHECK:
             return jobs.check_drive(self.drive, self.args["image"], st, lg, c)
+        if self.job == BIOS:
+            return jobs.bios_drive(self.drive, self.args["path"], self.args["name"], st, lg, c,
+                                   verify=s.verify)
         raise ValueError(self.job)
 
     def run(self) -> None:
@@ -796,6 +804,8 @@ class Worker(QObject):
                 msg = "Stopped. Nothing on the drive was changed."
             elif self.job == IMPORT:
                 msg = "Stopped. Images that finished copying are on the drive; the one in progress isn't."
+            elif self.job == BIOS:
+                msg = "Stopped. The drive may be unfinished, so make it again before using it."
             else:
                 msg = "Stopped. The drive is unfinished, so create it again before booting from it."
             self.finished.emit("cancelled", msg)
@@ -850,6 +860,9 @@ class MainWindow(QMainWindow):
         self.ventoy_paths: set[str] = set()
         self.own_file: jobs.OwnFile | None = None
         self.picked: list[jobs.ImportPlan] = []
+        # The BIOS drive being confirmed: (file picked, whether it's a single file), or None.
+        self._bios: tuple[Path, bool] | None = None
+        self._bios_error = ""
         self.ventoy_info: jobs.VentoyInfo | None = None
         self.secure_boot = True
         self.progress = Progress()
@@ -1017,6 +1030,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         self.confirm_title = label("", "title")
         self.confirm_text = label("", "hint")
+        self.confirm_text.setTextFormat(Qt.PlainText)  # file names go in it
         lay.addWidget(self.confirm_title)
         lay.addSpacing(8)
         lay.addWidget(self.confirm_text)
@@ -1049,6 +1063,16 @@ class MainWindow(QMainWindow):
         self.sb_text = label("", "hint")
         sb.addWidget(self.sb_text)
         lay.addWidget(self.sb_box)
+        # BIOS update drive: what a single file is called on the drive.
+        self.bios_name_box = QWidget()
+        nb = QVBoxLayout(self.bios_name_box)
+        nb.setContentsMargins(0, 0, 0, 10)
+        nb.addWidget(label("Name on the drive", "brand"))
+        self.bios_name = QLineEdit()
+        nb.addWidget(self.bios_name)
+        nb.addWidget(label("A BIOS flash button needs the exact name the board's manual gives.", "small"))
+        self.bios_name_box.setVisible(False)
+        lay.addWidget(self.bios_name_box)
         self.keep_switch = Switch()
         self.keep_card = Card("Keep the download", "", self.keep_switch)
         self.keep_card.clicked.connect(self.keep_switch.toggle)
@@ -1276,8 +1300,12 @@ class MainWindow(QMainWindow):
         self.check_btn = quiet_button("Check")
         self.check_btn.clicked.connect(self._labs_check)
         self.check_card = Card("Check a drive", "", self.check_btn)
+        self.bios_btn = quiet_button("Choose file")
+        self.bios_btn.clicked.connect(self._labs_bios)
+        self.bios_card = Card("BIOS update drive", "", self.bios_btn)
         b.addWidget(self.test_card)
         b.addWidget(self.check_card)
+        b.addWidget(self.bios_card)
         self.labs_hint = label("", "hint")
         b.addWidget(self.labs_hint)
         b.addStretch(1)
@@ -1324,6 +1352,9 @@ class MainWindow(QMainWindow):
             d = self._distro()
             if d and d.labs:
                 next(b for b in self.os_group.buttons() if b.isEnabled()).setChecked(True)
+            if self.stack.currentWidget() is self.confirm_page and self._bios is not None:
+                self._bios = None
+                self._leave_confirm()
             if self.stack.currentWidget() is self.labs_page:
                 self._back_to_start()
 
@@ -1430,6 +1461,7 @@ class MainWindow(QMainWindow):
         choice, distro, drive = self._choice(), self._distro(), self._drive()
         if not drive or (choice == SYSTEM and not distro) or (choice == FILE and not self.own_file):
             return
+        self._bios = None
         if choice == SYSTEM and drive.size < distro.min_drive_gb * GB * 0.93:
             self.empty_hint.setText(f"That drive is too small. {distro.name} needs "
                                     f"{distro.min_drive_gb} GB or more.")
@@ -1439,7 +1471,6 @@ class MainWindow(QMainWindow):
             self.empty_hint.setText("Ventoy needs a drive of at least 1 GB.")
             self.empty_hint.setVisible(True)
             return
-        self.confirm_title.setText("Erase this drive?")
         name = self.own_file.path.name if choice == FILE else distro.name if distro else ""
         self.confirm_text.setText({
             FORMAT: "Everything on it will be erased, leaving one empty exFAT drive named USB DRIVE that "
@@ -1447,11 +1478,6 @@ class MainWindow(QMainWindow):
             VENTOY: "Everything on it will be replaced with the latest Ventoy. Afterwards add images with "
                     "this app (or by copying files) and choose one when you start from it.",
         }.get(choice, f"Everything on it will be replaced with {name}."))
-        self.confirm_tile.title, self.confirm_tile.subtitle = drive.model, drive.size_label
-        self.confirm_tile.update()
-        self.sb_box.setVisible(choice == VENTOY)
-        self._set_secure_boot(self.secure_boot)
-        self.keep_card.setVisible(choice in (SYSTEM, VENTOY))
         if choice in (SYSTEM, VENTOY):
             self.keep_switch.blockSignals(True)
             self.keep_switch.setChecked(self._store().is_kept(self._keep_owner()))
@@ -1467,13 +1493,27 @@ class MainWindow(QMainWindow):
             notes.append(distro.warning)
         if choice == FILE and self.own_file.warning:
             notes.append(self.own_file.warning)
+        long_job = choice in (SYSTEM, FILE)
+        self._show_confirm(
+            drive, choice,
+            {FORMAT: "Erase and format", VENTOY: "Erase and install",
+             FILE: "Erase and write"}.get(choice, "Erase and create"),
+            notes,
+            "I'll leave the drive plugged in and this window open until it's done."
+            + (" This can take 30 minutes or more." if long_job else ""))
+
+    def _show_confirm(self, drive: Drive, choice: str, button: str, notes: list[str], ack: str) -> None:
+        self.confirm_title.setText("Erase this drive?")
+        self.confirm_tile.title, self.confirm_tile.subtitle = drive.model, drive.size_label
+        self.confirm_tile.update()
+        self.sb_box.setVisible(choice == VENTOY)
+        self._set_secure_boot(self.secure_boot)
+        self.keep_card.setVisible(choice in (SYSTEM, VENTOY))
+        self.bios_name_box.setVisible(self._bios is not None and self._bios[1])
         self.confirm_warning.setText("\n\n".join(notes))
         self.confirm_warning.setVisible(bool(notes))
-        long_job = choice in (SYSTEM, FILE)
-        self.ack_text.setText("I'll leave the drive plugged in and this window open until it's done."
-                              + (" This can take 30 minutes or more." if long_job else ""))
-        self.erase_btn.setText({FORMAT: "Erase and format", VENTOY: "Erase and install",
-                                FILE: "Erase and write"}.get(choice, "Erase and create"))
+        self.ack_text.setText(ack)
+        self.erase_btn.setText(button)
         self.ack.setChecked(False)
         self._refresh_checks()
         self.check_timer.start()
@@ -1490,7 +1530,7 @@ class MainWindow(QMainWindow):
             "Deck doesn't use Secure Boot, so either works there.")
 
     def _needs_download(self) -> bool:
-        return self._choice() in (SYSTEM, VENTOY)
+        return self._bios is None and self._choice() in (SYSTEM, VENTOY)
 
     def _refresh_checks(self, reread: bool = True) -> None:
         if reread or not hasattr(self, "_checks"):
@@ -1510,7 +1550,11 @@ class MainWindow(QMainWindow):
 
     def _leave_confirm(self) -> None:
         self.check_timer.stop()
-        self.stack.setCurrentWidget(self.choose_page)
+        if self._bios is not None:
+            self._bios = None
+            self._open_labs()
+        else:
+            self.stack.setCurrentWidget(self.choose_page)
 
     def start(self) -> None:
         if not self.erase_btn.isEnabled():
@@ -1519,7 +1563,11 @@ class MainWindow(QMainWindow):
         if not drive:
             return
         self.check_timer.stop()
-        if choice == SYSTEM:
+        if self._bios is not None:
+            path, single = self._bios
+            name = (self.bios_name.text().strip() or None) if single else None
+            self._run(BIOS, None, drive, f"Making a BIOS drive on {drive.model}", path=path, name=name)
+        elif choice == SYSTEM:
             if not distro:
                 return
             self._run(SYSTEM, distro, drive, f"Creating {distro.name} on {drive.model}")
@@ -1612,6 +1660,9 @@ class MainWindow(QMainWindow):
         if job == TEST:
             headline = headline.replace("Writing the image to the drive", "Writing test data")
             headline = headline.replace("Reading the drive back to confirm", "Reading the test data back")
+        if job == BIOS:
+            headline = headline.replace("Writing the image to the drive",
+                                        "Copying the BIOS files to the drive")
         if job == CHECK:
             headline = headline.replace("Reading the drive back to confirm",
                                         "Comparing the drive with the image")
@@ -1666,6 +1717,13 @@ class MainWindow(QMainWindow):
                 self.result_after.setText("Plug the drive into your handheld, start it from USB and pick one "
                                           "from Ventoy's menu.")
                 self.result_after.setVisible(True)
+            elif job == BIOS:
+                self.result_title.setText("The BIOS drive is ready")
+                self.result_text.setText(f"{drive.model} now holds {', '.join(result or [])}. "
+                                         "It's safe to unplug.")
+                self.result_after.setText("A BIOS flash button needs the exact name the board's manual "
+                                          "gives (for example MSI.ROM or GIGABYTE.bin).")
+                self.result_after.setVisible(True)
             elif job == FORMAT:
                 self.result_title.setText("Drive formatted")
                 self.result_text.setText(f"{drive.model} is now one empty exFAT drive named USB DRIVE. "
@@ -1699,7 +1757,8 @@ class MainWindow(QMainWindow):
         else:
             self.track.set_step(self._step, failed=True)
             self.result_title.setText({IMPORT: "The images weren't all added", TEST: "The test didn't finish",
-                                       CHECK: "The drive doesn't match"}.get(job,
+                                       CHECK: "The drive doesn't match",
+                                       BIOS: "The BIOS drive wasn't made"}.get(job,
                                                                               "The drive wasn't finished"))
             self.result_text.setText(message)
         # Buttons, as on Android.
@@ -1708,7 +1767,7 @@ class MainWindow(QMainWindow):
             self.result_btn.setText("Add more" if job == IMPORT else "Add images")
         elif job == IMPORT:
             self.result_btn.setText("Back to the drive")
-        elif job in (TEST, CHECK):
+        elif job in (TEST, CHECK) or (ok and job == BIOS):
             self.result_btn.setText("Done")
         else:
             again = {"ok": "Make another", "cancelled": "Start over"}
@@ -1892,6 +1951,8 @@ class MainWindow(QMainWindow):
         if self.thread is not None:
             return
         self._ask_test = False
+        self._bios_error = ""
+        self.check_timer.stop()  # Labs can be opened from the confirm screen
         self._render_labs()
         self.stack.setCurrentWidget(self.labs_page)
 
@@ -1930,6 +1991,11 @@ class MainWindow(QMainWindow):
                                            + ", byte for byte, without changing anything. Handy when a "
                                            "handheld won't start from it.")
         self.check_btn.setEnabled(drive is not None and src is not None)
+        self.bios_card.detail.setText(
+            "Puts a BIOS file, or the maker's zip, on a drive for your board's flash tool. "
+            f"Erases {drive.model if drive else 'the drive'}.")
+        self.bios_card.set_note(self._bios_error)
+        self.bios_btn.setEnabled(drive is not None)
         self.labs_hint.setText("" if drive else
                                "Plug in a USB drive and pick it on the main screen to use the tools.")
         self.labs_hint.setVisible(drive is None)
@@ -1950,6 +2016,43 @@ class MainWindow(QMainWindow):
         if drive is None or src is None:
             return
         self._run(CHECK, None, drive, f"Checking {drive.model}", image=src[1])
+
+    def _labs_bios(self) -> None:
+        if self._drive() is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Pick the BIOS file or the maker's zip", str(Path.home()), "All files (*)")
+        if path:
+            self.set_bios_file(Path(path))
+
+    def set_bios_file(self, path: Path) -> None:
+        """The BIOS drive's confirm screen, or why this file can't be used, on its card."""
+        drive = self._drive()
+        if drive is None:
+            return
+        try:
+            files, _ = jobs.bios_files(drive, path)
+            with open(path, "rb") as f:
+                single = f.read(4) != b"PK\x03\x04"
+        except (OSError, ValueError) as e:
+            self._bios_error = str(e)
+            self._render_labs()
+            self.stack.setCurrentWidget(self.labs_page)
+            return
+        self._bios_error = ""
+        self._bios = (path, single)
+        what = path.name if single else ", ".join(n for n, _ in files[:6]) + (
+            f" and {len(files) - 6} more" if len(files) > 6 else "")
+        self.confirm_text.setText(
+            "Everything on it will be erased. It gets one FAT32 partition of just under 32 GB at most "
+            "(any space beyond that is left unformatted) with "
+            + (f"{what} on it." if single else f"these files from {path.name}: {what}."))
+        self.bios_name.setText(path.name)
+        self.bios_name.setPlaceholderText(path.name)
+        self._show_confirm(
+            drive, BIOS, "Erase and make",
+            ["Linux will ask for your password once, when writing starts. Nothing else needs it."],
+            "I'll leave the drive plugged in and this window open until it's done.")
 
     # ------------------------------------------------------------ app
 

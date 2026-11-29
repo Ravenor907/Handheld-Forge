@@ -278,6 +278,90 @@ class GuiParityTests(unittest.TestCase):
         w.worker, w.thread = fw, FakeThread()
         w.on_finished(status, message)
 
+    def test_labs_bios_drive(self):
+        """Labs: BIOS drive. The card, the confirm screen, the name field and the done screen."""
+        import zipfile
+        gui = self.gui
+        w = gui.MainWindow()
+        w.resize(620, 760)
+        w.show()
+        w._set_labs(True)
+        w.labs_btn.click()
+        self.assertTrue(w.bios_card.isVisibleTo(w))
+        self.assertEqual("BIOS update drive", w.bios_card.title.text())
+        self.assertTrue(w.bios_btn.isEnabled())
+        self.shot(w, "b1-labs")
+
+        rom = Path(self.tmp.name) / "E7D25AMS.1A0"
+        rom.write_bytes(bytes(100_000))
+        pick = self.mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(rom), ""))
+        with pick:
+            w.bios_btn.click()
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        self.assertEqual("Erase this drive?", w.confirm_title.text())
+        self.assertIn("erased", w.confirm_text.text())
+        self.assertEqual("SanDisk Extreme", w.confirm_tile.title)
+        self.assertTrue(w.bios_name_box.isVisibleTo(w))
+        self.assertEqual("E7D25AMS.1A0", w.bios_name.text())
+        self.assertEqual("Erase and make", w.erase_btn.text())
+        self.assertFalse(w.keep_card.isVisibleTo(w))
+        self.assertFalse(w.sb_box.isVisibleTo(w))
+        self.assertEqual(1, sum(lab.isVisibleTo(w) for lab in w.check_labels))  # nothing to download
+        w.bios_name.setText("MSI.ROM")
+        w.ack.setChecked(True)
+        self.shot(w, "b2-confirm")
+        runs = []
+        with self.mock.patch.object(w, "_run", side_effect=lambda *a, **k: runs.append((a, k))):
+            w.erase_btn.click()
+        (job, _, drive, _), args = runs[0]
+        self.assertEqual(("bios", self.drive, rom, "MSI.ROM"), (job, drive, args["path"], args["name"]))
+        w._leave_confirm()
+        self.assertIs(w.stack.currentWidget(), w.labs_page)  # back to where it was picked
+
+        zipped = Path(self.tmp.name) / "board.zip"
+        with zipfile.ZipFile(zipped, "w") as z:
+            z.writestr("x/GIGABYTE.bin", b"1" * 10)
+        w.set_bios_file(zipped)
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        self.assertIn("GIGABYTE.bin", w.confirm_text.text())
+        w._leave_confirm()
+
+        # A file that can't be used is said on the card, and nothing moves on.
+        bad = Path(self.tmp.name) / "broken.zip"
+        bad.write_bytes(b"PK\x03\x04 nothing else")
+        w.set_bios_file(bad)
+        self.assertIs(w.stack.currentWidget(), w.labs_page)
+        self.assertIn("damaged", w.bios_card.note.text())
+
+        self.finish(w, "bios", result=["MSI.ROM"])
+        self.assertEqual("The BIOS drive is ready", w.result_title.text())
+        self.assertIn("MSI.ROM", w.result_text.text())
+        self.assertIn("GIGABYTE.bin", w.result_after.text())
+        self.assertIn("manual", w.result_after.text())
+        self.assertEqual("Done", w.result_btn.text())
+        self.shot(w, "b3-done")
+        self.finish(w, "bios", status="error", message="This zip file is damaged. Download it again.")
+        self.assertEqual("The BIOS drive wasn't made", w.result_title.text())
+
+        # The ordinary confirm screen has no name field afterwards.
+        w._back_to_start()
+        w.format_tile.setChecked(True)
+        w._ask_confirm()
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        w._leave_confirm()
+        self.assertIs(w.stack.currentWidget(), w.choose_page)
+
+        # Turning Labs off takes the card, and an open BIOS confirm, away.
+        w._open_labs()
+        w.set_bios_file(rom)
+        w._set_labs(False)
+        self.assertIs(w.stack.currentWidget(), w.choose_page)
+        self.assertFalse(w.labs_btn.isVisibleTo(w))
+        self.assertFalse(w.bios_card.isVisibleTo(w))
+        w.close()
+        self.app.processEvents()
+
     def test_screens(self):
         from handheld_forge import drivetest, jobs
         gui = self.gui

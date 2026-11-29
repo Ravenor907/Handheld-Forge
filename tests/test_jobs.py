@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from handheld_forge import download, jobs, maker, rawwrite, settings, ventoy, ventoy_config
+from handheld_forge import cli, download, fat32, jobs, maker, rawwrite, settings, ventoy, ventoy_config
 from handheld_forge.blockdev import FileDisk
 from handheld_forge.config import Distro, ImageSource, load_labs
 from handheld_forge.drives import Drive
@@ -137,6 +137,81 @@ class Base(unittest.TestCase):
 
     def opener_for(self, dev: Path):
         return {"opener": lambda block: os.open(dev, os.O_RDWR), "recheck": False}
+
+
+class BiosDriveJob(Base):
+    """The Labs BIOS update drive: plan, write, read back, through the same door as the other tools."""
+
+    SIZE = 300 * MB
+
+    def setUp(self):
+        super().setUp()
+        self.drive = Drive("/dev/sdz", "sdz", self.SIZE, "Test Stick", ("sdz1",), True, "ok")
+        self.dev = self.dir / "device"
+        with open(self.dev, "wb") as f:  # sparse
+            f.truncate(self.SIZE)
+
+    def make(self, path, name=None, cancel=None, stage=lambda *_: None, log=lambda m: None):
+        self.ud = FakeUD(self.dir)
+        return jobs.bios_drive(self.drive, path, name, stage, log, cancel, udisks=self.ud,
+                               **self.opener_for(self.dev))
+
+    def read(self):
+        with FileDisk(self.dev) as d:
+            return {e.name: e.data for e in fat32.read_volume(d)}
+
+    def test_single_file_under_the_given_name(self):
+        data = disk_like(3 * MB + 17)
+        src = self.dir / "E7D25AMS.1A0"
+        src.write_bytes(data)
+        stages = []
+        names = self.make(src, "MSI.ROM", stage=lambda s, d, t: stages.append(s))
+        self.assertEqual(["MSI.ROM"], names)
+        self.assertEqual({"MSI.ROM": data}, self.read())
+        self.assertTrue({"write", "check", "done"} <= set(stages))
+        self.assertIn(("poweroff", "/drive"), self.ud.calls)  # safe to unplug
+
+    def test_zip(self):
+        a, b = disk_like(2 * MB, 1), disk_like(5000, 2)
+        src = self.dir / "board.zip"
+        with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("board/GIGABYTE.bin", a)
+            z.writestr("board/Readme.txt", b)
+        self.assertEqual(["GIGABYTE.bin", "Readme.txt"], self.make(src))
+        self.assertEqual({"GIGABYTE.bin": a, "Readme.txt": b}, self.read())
+
+    def test_cancel_leaves_no_thread(self):
+        src = self.dir / "bios.rom"
+        src.write_bytes(disk_like(9 * MB))
+        cancel = threading.Event()
+        before = set(threading.enumerate())
+        with self.assertRaises(rawwrite.Cancelled):
+            self.make(src, cancel=cancel, stage=lambda s, d, t: s == "write" and d and cancel.set())
+        self.assertEqual(set(), set(threading.enumerate()) - before)
+
+    def test_a_file_that_does_not_fit_is_refused_before_anything_changes(self):
+        src = self.dir / "big.bin"
+        with open(src, "wb") as f:
+            f.truncate(self.SIZE)
+        with self.assertRaisesRegex(ValueError, "don't fit"):
+            self.make(src)
+        self.assertEqual([], self.ud.calls)  # not even unmounted, so no password window either
+        self.assertEqual(bytes(MB), self.dev.read_bytes()[:MB])
+        self.assertEqual(0, os.stat(self.dev).st_blocks)
+
+    def test_cli_is_a_labs_tool(self):
+        src = self.dir / "b.rom"
+        src.write_bytes(b"x" * 100)
+        env = {"XDG_CONFIG_HOME": str(self.dir)}
+        args = ["bios", "--device", "/dev/sdz", str(src), "--name", "MSI.ROM", "--yes"]
+        with mock.patch.dict(os.environ, env), mock.patch.object(jobs, "bios_drive") as job, \
+                mock.patch.object(cli, "list_drives", return_value=[self.drive]):
+            self.assertEqual(1, cli.main(args))
+            job.assert_not_called()
+            settings.save(settings.Settings(labs=True))
+            job.return_value = ["MSI.ROM"]
+            self.assertEqual(0, cli.main(args))
+        self.assertEqual((self.drive, src, "MSI.ROM"), job.call_args.args[:3])
 
 
 class WriterKinds(Base):
