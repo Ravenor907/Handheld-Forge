@@ -170,14 +170,14 @@ def record(p, n):
 
 
 class WindowsTests(unittest.TestCase):
-    def test_mft_bitmap_marks_0_to_23_and_16_to_23_stay_empty(self):
+    def test_mft_bitmap_leaves_16_to_23_clear_and_empty_as_mkntfs(self):
         for sector in (512, 4096):
             p = plan(64 * MIB, sector, [("a", 1)])
             rec = record(p, 0)[1]
             attr = ntfs._attributes(rec)[ntfs.BITMAP_ATTR, ""]
             bits = region(p, p.partition_offset + ntfs._first_lcn(attr) * 4096, 4096)
             used = [n for n in range(p.mft_records) if bits[n // 8] >> n % 8 & 1]
-            self.assertEqual(used, list(range(28)))
+            self.assertEqual(used, list(range(16)) + list(range(24, 28)))
             for n in range(16, 24):
                 raw, fixed = record(p, n)
                 self.assertEqual(raw[:4], b"FILE")

@@ -519,7 +519,7 @@ def plan(drive_bytes: int, sector: int, files: list[tuple[str, int]], volume_id:
                                       [std(ARCHIVE, SEC_ALL), named(file_keys[k]), data], links=1)
     mft_bits = bytearray(mft_bits_clusters * CLUSTER)
     for n in range(records):
-        if mft[n] or n < QUOTA:  # 16 to 23 are reserved: marked used, left empty
+        if mft[n]:  # 16 to 23 are reserved: left empty and clear, as mkntfs leaves them
             mft_bits[n // 8] |= 1 << n % 8
         if not mft[n]:
             mft[n] = _record(rec, n, 0, [])

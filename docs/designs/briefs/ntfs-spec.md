@@ -147,7 +147,7 @@ Each of these records has 1 hard link and `SI(its $FILE_NAME attributes without 
 - **Records 24 $Quota, 25 $ObjId, 26 $Reparse** (inside $Extend): flags `1|4|8`, 1 hard link, `SI(0x20000026, 257)`, $FILE_NAME (parent record 11, name space 3, sizes 0, attributes `0x20000026`), then: $Quota: $INDEX_ROOT `$O` and `$Q`; $ObjId: $INDEX_ROOT `$O`; $Reparse: $INDEX_ROOT `$R`.
 - **Records 27 up**: the kept files, input order. Flags 1, 1 hard link: `SI(0x20, 258)`, $FILE_NAME (parent record 5, name space 1, allocated `ceil(size/4096)*4096`, size, attributes `0x20`), $DATA: non-resident, one run, data size = size; an empty file has an empty resident $DATA.
 
-**$MFT bitmap** (B clusters, zero filled): bit `n` set for every `n` from 0 to `26 + kept files`. Records 16 to 23 are marked used although their headers say not in use, so nothing allocates them. (The `mkntfs` on this PC leaves those eight bits clear; see below.)
+**$MFT bitmap** (B clusters, zero filled): bit `n` set for every `n` from 0 to 15 and from 24 to `26 + kept files`. Bits 16 to 23 stay clear, as `mkntfs` leaves them (its bitmap starts `ff ff 00 07` on an empty volume).
 
 **$MFT** is all records joined, zero filled to its clusters. **$MFTMirr** is the first `4R` bytes of $MFT, zero filled to max(4096, 4R).
 
@@ -224,7 +224,7 @@ Not shown by that command:
 - Every record has a security id in $STANDARD_INFORMATION; none carries its own $SECURITY_DESCRIPTOR attribute (`mkntfs` does on records 3, 4, 5, 7 and 12 to 15).
 - A third descriptor (id 258, everyone) for the root and the files.
 - No boot code and no message in the boot sector.
-- Records 16 to 23 hold no attributes at all (`mkntfs` gives each a $STANDARD_INFORMATION); neither marks their headers in use. Here their bits in the $MFT bitmap are set; `mkntfs` leaves them clear.
+- Records 16 to 23 hold no attributes at all (`mkntfs` gives each a $STANDARD_INFORMATION); neither marks their headers in use.
 - $MFT is rounded up to whole clusters of records (28 on an empty drive, `mkntfs`: 27), and its $BITMAP has 2 clusters (`mkntfs`: 1).
 - The root's $STANDARD_INFORMATION says hidden+system (`mkntfs`: also archive).
 - $BadClus's `$Bad` is as `mkntfs` writes it: no sparse flag, compression unit 0, allocated = data size = the volume, initialized 0.
@@ -232,7 +232,6 @@ Not shown by that command:
 ## Not proven until Windows
 - Opening the drive in Windows and `chkdsk` on it.
 - `$LogFile` left all `FF` (2 MiB under 1 GiB, else 4 MiB): the Linux tools accept it; that Windows starts a new log there, at that size, has not been seen.
-- The $MFT bitmap bits of records 16 to 23 (above).
 
 ## Tests every implementation needs
 - The four cases of `tests/ntfs_golden.json`: the hash, every file's (name, size, data offset) in input order, and the skipped names.
