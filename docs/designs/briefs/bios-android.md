@@ -10,6 +10,8 @@ Read first: `builder-rules.md` and `fat32-spec.md` in this folder. Worktree `~/P
 - You own: the BIOS job in `ForgeService.kt`, the tool card and its confirm in `MainActivity.kt`, and `android/ci/layout-check.sh` with `android/ci/layout_check.py` (check 3). Docs wording goes in the report (see `builder-rules.md`).
 - Out of scope: the desktop app, `core/Fat32.kt`'s layout code, the golden file.
 
+Settled by the pieces before you: how to call the phone's writer is in `fat32-android.report.md` ("For the next piece"); what the desktop screen does after its review is at the end of `bios-desktop.report.md` (say "safe to unplug" only when the drive was really released, show file names as plain text, keep the phone awake like the other jobs). Wording matches the desktop's.
+
 ## Done, as checks (write the tests first)
 1. `Fat32Test` keeps passing unchanged.
 2. A job-level test on `FakeUsbDrive` or `FileDisk`: single file and zip, read back equal; a file that doesn't fit is refused before the drive changes; a cancel ends cleanly; the drive is released through `DriveGate` afterwards (a second tool can open it without replugging, the owner's bug from 2026-11-28).

@@ -33,3 +33,36 @@ Nothing a user can see yet (no button until bios-android).
 
 ## Commit(s)
 185b46592cfdd03850b693978a6d3716878d9c42
+
+---
+
+# fat32-android fix round
+
+## Ran
+Both runs used the Android line from builder-rules.md, saved as a small script in the build folder:
+`cd android && ANDROID_HOME=$HOME/Android/Sdk ./gradlew --no-daemon -q --max-workers=12 -I B/ram.gradle --project-cache-dir B/cache -Pkotlin.project.persistent.dir=B/kotlin :app:assembleDebug :app:testDebugUnitTest --tests "*Fat32Test"` (inside the dev box)
+
+1. Tests written, no fix yet (exit 1): `30 tests completed, 3 failed ... BUILD FAILED in 31s`. Failures read from the test XML:
+   - aUnicodePathFieldDoesNotRenameAZipMember: expected `[(plain.rom, 0)]` but was `[(other.rom, 0)]`
+   - aZipMemberLongerThanItsHeaderSaysIsDamaged: expected "This zip file is damaged. Download it again." but was "a.rom changed size while it was being copied. Start again."
+   - theLoggedSizeHasADotInEveryLanguage: log had `Making a 0,1 GB FAT32 partition on file disk`
+2. With the fixes (exit 0): quiet output (only the SDK XML version warning). Test XML: `tests="30" skipped="0" failures="0" errors="0"` (the 27 old ones unchanged, golden included, plus 3 new). `app-debug.apk` was built.
+
+The build folder was deleted afterwards.
+
+## Device proof
+none
+
+## Not verified
+- A real drive on a real phone (no device allowed or used).
+- The desktop was not run on the same crafted zips; its behaviour is taken from the brief and spec point 8.
+- The full tools/check.sh (left for the merge).
+
+## Changed beyond the brief
+Nothing. Diff: Fat32.kt and Fat32Test.kt only, 52 lines added, 2 changed.
+
+## Docs lines
+none
+
+## Commit(s)
+63818c3909d38dabc208ab7accc37d0c8eeb2dab (on branch fat32-android)

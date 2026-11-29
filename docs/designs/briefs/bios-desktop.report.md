@@ -38,3 +38,12 @@ Command line: "handheld-forge bios --device /dev/sdX file.zip (or a single file 
 
 ## Commit(s)
 9320bf6843ea362f94ba0d1e74d236d426e6df8e
+
+---
+
+## After the review (coordinator, 2026-11-29 05:50; merged as ba785c0)
+Three findings, all fixed with tests:
+- `jobs.bios_drive` now returns `(names, ejected)`. The done screen says "It's safe to unplug." only when the eject worked, otherwise "Eject it in the file manager before you unplug it."
+- File names on the done screen and in the Labs card's note are shown as plain text, never read as markup.
+- The `bios` command keeps the PC awake while it runs.
+For the phone piece (`bios-android`): the same three points apply (say "safe to unplug" only when the drive was really released; show file names as plain text; hold the wake lock the other jobs hold).
