@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QColor, QFont, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout, QLabel,
+    QAbstractButton, QApplication, QButtonGroup, QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
@@ -29,11 +29,12 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, __version__, jobs, settings, store
 from .builder import BuildError
 from .builder import Cancelled as BuildCancelled
+from .catalog_refresh import CatalogRefresh, built_in
 from .maker import make_drive
 from .rawwrite import Cancelled as RawCancelled
 from .rawwrite import RawWriteError
 from .udisks import UDisksError
-from .config import Distro, load_boot_menu, load_catalog, load_labs
+from .config import Distro
 from .download import Cancelled as DownloadCancelled
 from .download import VerificationError, cache_dir, prepare_iso
 from .progress import Progress, describe
@@ -125,13 +126,13 @@ def label(text: str = "", role: str | None = None) -> QLabel:
     return lab
 
 
-def guide_html(steps: list[str], ventoy: bool = False) -> str:
+def guide_html(steps: list[str], boot_menu: list[str], ventoy: bool = False) -> str:
     """The install guide as rich text: boot menu tips, then numbered steps. For Ventoy, how to use
     it first, then the general boot menu tips."""
     def esc(t: str) -> str:
         return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     head = f'<p style="color:{ASH.name()}; font-size:13px; font-weight:600">'
-    lines = load_boot_menu()
+    lines = boot_menu
     if ventoy:
         lines = [x for x in lines if "Bazzite" not in x and "Secure Boot" not in x]
     menu = "".join(f"<p>{esc(line)}</p>" for line in lines)
@@ -837,7 +838,8 @@ class Task(QObject):
             except Exception as e:  # shown in the window
                 r, err = None, e
             self.done.emit(r, err)
-        threading.Thread(target=run, daemon=True).start()
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
 
 
 LABS_TAPS = 10
@@ -846,13 +848,16 @@ LABS_TAPS = 10
 # ---------------------------------------------------------------- window
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, refresh: CatalogRefresh | None = None) -> None:
+        """`refresh` reads the saved and fetched list of systems; without it, the built-in one."""
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.resize(620, 700)
         self.setMinimumSize(480, 480)
-        self.catalog = load_catalog()
-        self.labs_systems = load_labs()
+        self.refresh = refresh
+        self._fetches: list[Task] = []  # reading the list of systems from GitHub
+        lists = refresh.load() if refresh else built_in()
+        self.catalog, self.labs_systems, self.boot_menu = lists.main, lists.labs, lists.boot_menu
         self.settings = settings.load()
         self.thread: QThread | None = None
         self.worker: Worker | None = None
@@ -902,7 +907,7 @@ class MainWindow(QMainWindow):
         self.app_menu_btn.setPopupMode(QToolButton.InstantPopup)
         self.app_menu_btn.setCursor(Qt.PointingHandCursor)
         menu = QMenu(self.app_menu_btn)
-        menu.addAction("Check for updates", lambda: self._run_installer("update"))
+        menu.addAction("Check for updates", self._check_for_updates)
         menu.addAction(f"Uninstall {APP_NAME}", lambda: self._run_installer("uninstall"))
         self.labs_off_action = menu.addAction("Turn off Labs", lambda: self._set_labs(False))
         self.app_menu_btn.setMenu(menu)
@@ -930,32 +935,19 @@ class MainWindow(QMainWindow):
         lay.addWidget(label("Pick a system and a USB drive.", "title"))
         lay.addSpacing(6)
 
-        row = QHBoxLayout()
-        row.setSpacing(12)
         self.os_group = QButtonGroup(self)
         self.os_group.setExclusive(True)
-        for d in self.catalog:
-            t = Tile(d.name, d.edition, tag="" if d.enabled else "Soon")
-            t.setEnabled(d.enabled)
-            if d.needs_password:
-                t.setToolTip(f"{d.name} is written to the drive byte for byte, which Linux only allows "
-                             "after your password. You'll be asked once, when writing starts.")
-            t.setProperty("distro", d.id)
-            self.os_group.addButton(t)
-            row.addWidget(t)
-        lay.addLayout(row)
+        self.system_grid = QGridLayout()  # three systems to a row
+        self.system_grid.setSpacing(12)
+        lay.addLayout(self.system_grid)
         # Labs systems (Batocera, SystemRescue): a full-width row each, tagged, once Labs is on.
         self.labs_box = QWidget()
         box = QVBoxLayout(self.labs_box)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)
-        for d in self.labs_systems:
-            t = Tile(d.name, d.edition, tag="Labs")
-            t.setToolTip(d.warning or "")
-            t.setProperty("distro", d.id)
-            self.os_group.addButton(t)
-            box.addWidget(t)
         lay.addWidget(self.labs_box)
+        self.system_tiles: list[Tile] = []
+        self._fill_systems()
 
         # Anything else: an ISO or disk image already on this computer.
         self.file_tile = Tile("Your own file", "Pick an ISO or disk image on this computer")
@@ -975,9 +967,7 @@ class MainWindow(QMainWindow):
             row.addWidget(t)
         lay.addLayout(row)
 
-        first = next((b for b in self.os_group.buttons() if b.isEnabled()), None)
-        if first:
-            first.setChecked(True)
+        self._pick_first_system()
         self.os_group.buttonToggled.connect(lambda *_: self._update_ready())
         lay.addSpacing(4)
 
@@ -1023,6 +1013,35 @@ class MainWindow(QMainWindow):
         self.create_btn.clicked.connect(self._ask_confirm)
         lay.addWidget(self.create_btn)
         return page
+
+    def _fill_systems(self) -> None:
+        """The systems' cards, made again when a fetched list changes them."""
+        for t in self.system_tiles:
+            self.os_group.removeButton(t)
+            t.hide()
+            t.deleteLater()
+        self.system_tiles = []
+        for i, d in enumerate(self.catalog):
+            t = Tile(d.name, d.edition, tag="" if d.enabled else "Soon")
+            t.setEnabled(d.enabled)
+            if d.needs_password:
+                t.setToolTip(f"{d.name} is written to the drive byte for byte, which Linux only allows "
+                             "after your password. You'll be asked once, when writing starts.")
+            self.system_grid.addWidget(t, i // 3, i % 3)
+            self.system_tiles.append(t)
+        for d in self.labs_systems:
+            t = Tile(d.name, d.edition, tag="Labs")
+            t.setToolTip(d.warning or "")
+            self.labs_box.layout().addWidget(t)
+            self.system_tiles.append(t)
+        for t, d in zip(self.system_tiles, self.catalog + self.labs_systems, strict=True):
+            t.setProperty("distro", d.id)
+            self.os_group.addButton(t)
+
+    def _pick_first_system(self) -> None:
+        first = next((t for t in self.system_tiles if t.isEnabled()), None)
+        if first:
+            first.setChecked(True)
 
     def _build_confirm(self) -> QWidget:
         page = QWidget()
@@ -1353,7 +1372,7 @@ class MainWindow(QMainWindow):
         if not on:
             d = self._distro()
             if d and d.labs:
-                next(b for b in self.os_group.buttons() if b.isEnabled()).setChecked(True)
+                self._pick_first_system()
             if self.stack.currentWidget() is self.confirm_page and self._bios is not None:
                 self._bios = None
                 self._leave_confirm()
@@ -1401,7 +1420,7 @@ class MainWindow(QMainWindow):
         if path:
             self.set_own_file(Path(path))
         elif self.own_file is None:
-            next(b for b in self.os_group.buttons() if b.isEnabled()).setChecked(True)
+            self._pick_first_system()
 
     def set_own_file(self, path: Path) -> None:
         try:
@@ -1748,7 +1767,7 @@ class MainWindow(QMainWindow):
                     f"{drive.model} now holds {name}. Plug it into your handheld, open the boot "
                     "menu and choose the USB drive.")
             if steps:
-                self.result_guide.setText(guide_html(steps, ventoy=job == VENTOY))
+                self.result_guide.setText(guide_html(steps, self.boot_menu, ventoy=job == VENTOY))
                 self.result_guide.setVisible(True)
             freed = getattr(w, "notes", [])
             if freed and job in (SYSTEM, VENTOY):
@@ -2058,6 +2077,51 @@ class MainWindow(QMainWindow):
             ["Linux will ask for your password once, when writing starts. Nothing else needs it."],
             "I'll leave the drive plugged in and this window open until it's done.")
 
+    # ------------------------------------------------------------ the list of systems
+
+    def refresh_catalog(self, asked: bool) -> None:
+        """Reads the list of systems from GitHub off the window's thread: once a day on its own, for
+        the next start; or because the person asked, then it's shown at once unless a job is running."""
+        if self.refresh is None:
+            return
+        refresh = self.refresh
+        t = Task(refresh.fetch if asked else refresh.refresh_if_due, self)
+        self._fetches.append(t)
+
+        def done(saved, _err):
+            self._fetches.remove(t)
+            if asked and saved and self.thread is None:
+                self._show_lists(refresh.load())
+
+        t.done.connect(done, Qt.QueuedConnection)
+        t.start()
+
+    def _show_lists(self, lists) -> None:
+        # A confirm screen names the picked system, which may change or go: back to the start first.
+        if self.stack.currentWidget() is self.confirm_page and self._bios is None:
+            self._leave_confirm()
+        picked = self._distro() if self._choice() == SYSTEM else None
+        was_system = self._choice() == SYSTEM
+        self.catalog, self.labs_systems, self.boot_menu = lists.main, lists.labs, lists.boot_menu
+        self._fill_systems()
+        if was_system:
+            same = next((t for t in self.system_tiles
+                         if picked and t.property("distro") == picked.id and t.isEnabled()), None)
+            if same:
+                same.setChecked(True)
+            else:
+                self._pick_first_system()
+        self._show_labs(self.settings.labs)
+        self._update_ready()
+        self.refresh_storage()
+        if self.stack.currentWidget() is self.labs_page:
+            self._render_labs()
+
+    def _check_for_updates(self) -> None:
+        self._run_installer("update")
+        if self.thread is None:
+            self.refresh_catalog(asked=True)
+
     # ------------------------------------------------------------ app
 
     def _run_installer(self, cmd: str) -> None:
@@ -2146,6 +2210,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             QTimer.singleShot(400, self._close_when_idle)
             return
+        if self._fetches:
+            self.refresh.cancel()
+            for t in self._fetches:
+                t.thread.join(3)
         event.accept()
 
     def _close_when_idle(self) -> None:
@@ -2160,7 +2228,8 @@ def run() -> int:
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName("handheld-forge")
     app.setStyleSheet(STYLE)
-    win = MainWindow()
+    win = MainWindow(CatalogRefresh())
     win.show()
     win.clean_on_start()
+    win.refresh_catalog(asked=False)
     return app.exec()

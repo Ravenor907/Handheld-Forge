@@ -5,14 +5,64 @@ Adding a new OS later means adding an entry to distros.json, not new code.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import subprocess
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 CATALOG_PATH = PACKAGE_DIR / "distros.json"
 LABS_PATH = PACKAGE_DIR / "labs.json"  # shared with the Android app; shown once Labs is on
+
+# A fetched list brings its own patterns, and Python can't stop a match that never finishes, so any
+# pattern the built-in lists don't have runs in a helper process that is stopped at this limit.
+MATCH_TIMEOUT = 2.0
+_MATCHER = """import json, re, sys
+pattern, text, newest = json.load(sys.stdin)
+found = (m.group(1) for m in re.finditer(pattern, text))
+print(json.dumps(max(found, default=None) if newest else next(found, None)))
+"""
+
+
+class MatchError(ValueError):
+    pass
+
+
+@functools.cache
+def built_in_patterns() -> frozenset[str]:
+    return frozenset(img.get("latest_pattern")
+                     for path in (CATALOG_PATH, LABS_PATH) if path.is_file()
+                     for d in json.loads(path.read_text(encoding="utf-8"))["distros"]
+                     for img in d.get("images", []))
+
+
+def match_build(pattern: str, text: str, newest: bool = False) -> str | None:
+    """The pattern's first group in the text (or the highest of them all). MatchError when a pattern
+    from outside the app is broken or doesn't finish in time."""
+    if pattern in built_in_patterns():
+        found = (m.group(1) for m in re.finditer(pattern, text))
+        return max(found, default=None) if newest else next(found, None)
+    try:
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", _MATCHER], capture_output=True, check=True,
+                           input=json.dumps([pattern, text, newest]).encode(), timeout=MATCH_TIMEOUT)
+        return json.loads(r.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        raise MatchError(f"the pattern {pattern!r} couldn't be matched ({type(e).__name__})") from e
+
+
+@functools.lru_cache(maxsize=256)
+def own_build(pattern: str, url: str) -> str | None:
+    return match_build(pattern, url)
+
+
+def host_of(url: str) -> str | None:
+    """The server an address points at; None unless it's plainly written (no user name, backslash,
+    space or escape that two readers could take differently)."""
+    m = re.fullmatch(r"https?://([A-Za-z0-9.-]+)(?::\d+)?(?:[/?#][!-\[\]-~]*)?", url)
+    return m.group(1).lower() if m else None
 
 
 @dataclass(frozen=True)
@@ -34,12 +84,15 @@ class ImageSource:
 
     @property
     def build(self) -> str | None:
-        m = re.search(self.latest_pattern, self.iso_url) if self.latest_pattern else None
-        return m.group(1) if m else None
+        try:
+            return own_build(self.latest_pattern, self.iso_url) if self.latest_pattern else None
+        except (MatchError, re.error, IndexError):
+            return None
 
     def at(self, build: str) -> ImageSource:
         """The same source pointed at another build."""
-        swap = lambda u: u.replace(self.build, build) if u else u  # noqa: E731
+        known = self.build
+        swap = lambda u: u.replace(known, build) if u else u  # noqa: E731
         return replace(self, iso_url=swap(self.iso_url), checksum_url=swap(self.checksum_url))
 
 
@@ -82,53 +135,54 @@ def load_catalog(path: Path = CATALOG_PATH) -> list[Distro]:
         if raw["id"] in seen:
             raise CatalogError(f"Duplicate distro id: {raw['id']}")
         seen.add(raw["id"])
-
-        images = [
-            ImageSource(
-                label=img["label"],
-                iso_url=img["iso_url"],
-                checksum_url=img.get("checksum_url"),
-                signature_url=img.get("signature_url"),
-                require_signature=bool(img.get("require_signature", False)),
-                latest_page=img.get("latest_page"),
-                latest_pattern=img.get("latest_pattern"),
-            )
-            for img in raw.get("images", [])
-        ]
-        for img in images:
-            if bool(img.latest_page) != bool(img.latest_pattern):
-                raise CatalogError(f"{raw['id']}: latest_page and latest_pattern go together")
-            if img.latest_pattern and not img.build:
-                raise CatalogError(f"{raw['id']}: latest_pattern doesn't match its own iso_url")
-            for url in (img.iso_url, img.checksum_url, img.signature_url, img.latest_page):
-                if url is not None and not url.startswith("https://"):
-                    raise CatalogError(f"{raw['id']}: only https URLs are allowed ({url})")
-            if img.require_signature and not img.signature_url:
-                raise CatalogError(f"{raw['id']}: require_signature set but no signature_url")
-
-        key = raw.get("public_key")
-        key_path = (PACKAGE_DIR / key) if key else None
-        if any(i.require_signature for i in images) and (key_path is None or not key_path.is_file()):
-            raise CatalogError(f"{raw['id']}: signature required but public key missing")
-        if raw.get("enabled") and not images:
-            raise CatalogError(f"{raw['id']}: enabled but has no images")
-
-        distros.append(
-            Distro(
-                id=raw["id"],
-                name=raw["name"],
-                edition=raw.get("edition", ""),
-                enabled=bool(raw.get("enabled", False)),
-                format=raw.get("format", "iso"),
-                write="raw" if raw.get("format", "iso") != "iso" or raw.get("write") == "raw" else "copy",
-                install_steps=list(raw.get("install_steps", [])),
-                warning=raw.get("warning"),
-                min_drive_gb=int(raw.get("min_drive_gb", 16)),
-                public_key=key_path,
-                images=images,
-            )
-        )
+        distros.append(parse_entry(raw))
     return distros
+
+
+def parse_entry(raw: dict) -> Distro:
+    images = [
+        ImageSource(
+            label=img["label"],
+            iso_url=img["iso_url"],
+            checksum_url=img.get("checksum_url"),
+            signature_url=img.get("signature_url"),
+            require_signature=bool(img.get("require_signature", False)),
+            latest_page=img.get("latest_page"),
+            latest_pattern=img.get("latest_pattern"),
+        )
+        for img in raw.get("images", [])
+    ]
+    for img in images:
+        if bool(img.latest_page) != bool(img.latest_pattern):
+            raise CatalogError(f"{raw['id']}: latest_page and latest_pattern go together")
+        if img.latest_pattern and not img.build:
+            raise CatalogError(f"{raw['id']}: latest_pattern doesn't match its own iso_url")
+        for url in (img.iso_url, img.checksum_url, img.signature_url, img.latest_page):
+            if url is not None and not url.startswith("https://"):
+                raise CatalogError(f"{raw['id']}: only https URLs are allowed ({url})")
+        if img.require_signature and not img.signature_url:
+            raise CatalogError(f"{raw['id']}: require_signature set but no signature_url")
+
+    key = raw.get("public_key")
+    key_path = (PACKAGE_DIR / key) if key else None
+    if any(i.require_signature for i in images) and (key_path is None or not key_path.is_file()):
+        raise CatalogError(f"{raw['id']}: signature required but public key missing")
+    if raw.get("enabled") and not images:
+        raise CatalogError(f"{raw['id']}: enabled but has no images")
+
+    return Distro(
+        id=raw["id"],
+        name=raw["name"],
+        edition=raw.get("edition", ""),
+        enabled=bool(raw.get("enabled", False)),
+        format=raw.get("format", "iso"),
+        write="raw" if raw.get("format", "iso") != "iso" or raw.get("write") == "raw" else "copy",
+        install_steps=list(raw.get("install_steps", [])),
+        warning=raw.get("warning"),
+        min_drive_gb=int(raw.get("min_drive_gb", 16)),
+        public_key=key_path,
+        images=images,
+    )
 
 
 def load_labs(path: Path = LABS_PATH) -> list[Distro]:
@@ -154,9 +208,10 @@ def install_guide(distro: Distro, boot_menu: list[str] | None = None) -> str:
     return "\n\n".join(parts)
 
 
-def get_distro(distro_id: str, catalog: list[Distro] | None = None) -> Distro:
+def get_distro(distro_id: str, catalog: list[Distro] | None = None,
+               labs: list[Distro] | None = None) -> Distro:
     catalog = catalog if catalog is not None else load_catalog()
-    for d in catalog + load_labs():
+    for d in catalog + (load_labs() if labs is None else labs):
         if d.id == distro_id:
             return d
     raise KeyError(distro_id)

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .config import Distro, ImageSource
+from .config import Distro, ImageSource, host_of, match_build
 from .verify import CHUNK, HashWorker, VerificationError, parse_checksum, sha256_file, verify_signature
 
 USER_AGENT = f"HandheldForge/{__version__} (+https://github.com/Ravenor907/Handheld-Forge)"
@@ -206,16 +206,28 @@ def newest_build(img: ImageSource, log: LogFn = print) -> ImageSource:
     """The newest build named on the publisher's page, or the catalog's own when there's none."""
     if not img.latest_page:
         return img
+    known = img.build
+    if not known:
+        log(f"Couldn't read the build in {img.iso_url}; using it as it is")
+        return img
     try:
         page = fetch_text(img.latest_page, 4 * 1024 * 1024)
-        newest = max((m.group(1) for m in re.finditer(img.latest_pattern, page)), default=None)
-    except (urllib.error.URLError, OSError, re.error) as e:
+        newest = match_build(img.latest_pattern, page, newest=True)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, IndexError, re.error) as e:
         log(f"Couldn't read {img.latest_page} ({e}); using the known build")
         return img
-    if newest is None or newest <= img.build:
+    # A "build" longer than any real one would blow up the addresses it is swapped into.
+    if newest is None or newest <= known or len(newest) > 200:
         return img
+    moved = img.at(newest)
+    # The build is swapped into the whole address, so a pattern that captures part of the server's
+    # name could send the download somewhere else. The server must stay the same.
+    for was, now in ((img.iso_url, moved.iso_url), (img.checksum_url, moved.checksum_url)):
+        if was and (host_of(now) is None or host_of(now) != host_of(was)):
+            log(f"The build on {img.latest_page} would change the download server; using the known build")
+            return img
     log(f"Newest build on {img.latest_page}: {newest}")
-    return img.at(newest)
+    return moved
 
 
 def resolve_image(distro: Distro, log: LogFn = print) -> ImageSource:

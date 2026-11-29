@@ -7,7 +7,8 @@ import sys
 import time
 
 from . import APP_NAME, __version__
-from .config import get_distro, install_guide, load_catalog, load_labs
+from .catalog_refresh import CatalogRefresh
+from .config import get_distro, install_guide
 from .progress import Progress
 from .preflight import SleepBlocker, can_start, checks, read_state
 from .download import prepare_iso
@@ -45,13 +46,13 @@ def _log(msg: str) -> None:
 
 
 def cmd_distros(_: argparse.Namespace) -> int:
-    catalog = load_catalog()
-    for d in catalog:
+    lists = CatalogRefresh().load()
+    for d in lists.main:
         state = ("ready, asks for password" if d.needs_password else "ready") if d.enabled else "planned"
         print(f"{d.id:<20} {state:<8} {d.name}")
     if settings.load().labs:
         print("\nLabs:")
-        for d in load_labs():
+        for d in lists.labs:
             print(f"{d.id:<22} {d.name}, {d.edition}")
     return 0
 
@@ -74,7 +75,8 @@ def _usable(distro) -> bool:
 
 
 def cmd_download(a: argparse.Namespace) -> int:
-    distro = get_distro(a.distro)
+    lists = CatalogRefresh().load()
+    distro = get_distro(a.distro, lists.main, lists.labs)
     if not _usable(distro):
         return 1
     img = prepare_iso(distro, _Bar(), _log)
@@ -86,7 +88,8 @@ def cmd_download(a: argparse.Namespace) -> int:
 def cmd_create(a: argparse.Namespace) -> int:
     from .maker import make_drive
 
-    distro = get_distro(a.distro)
+    lists = CatalogRefresh().load()
+    distro = get_distro(a.distro, lists.main, lists.labs)
     if not _usable(distro):
         return 1
     drive = next((d for d in list_drives() if d.path == a.device), None)
@@ -117,7 +120,7 @@ def cmd_create(a: argparse.Namespace) -> int:
     with SleepBlocker():
         img = prepare_iso(distro, bar, _log, stream=s.streaming and distro.needs_password)
         make_drive(distro, drive, img.path, bar, _log, verify=s.verify, live=img.live)
-    print(f"\n{distro.name} boot drive is ready.\n\n{install_guide(distro)}")
+    print(f"\n{distro.name} boot drive is ready.\n\n{install_guide(distro, lists.boot_menu)}")
     return 0
 
 

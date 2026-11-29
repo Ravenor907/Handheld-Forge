@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import APP_NAME, __version__
+from .catalog_refresh import CatalogRefresh
 
 REPO = "Ravenor907/Handheld-Forge"
 LATEST_VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/main/handheld_forge/__init__.py"
@@ -446,6 +447,7 @@ def run_update(ask: bool, force: bool = False) -> int:
     except OSError as e:
         _tell(f"Couldn't check for updates: {e}", win)
         return 1
+    CatalogRefresh().fetch()  # an update check also reads the newest list of systems
     if is_newer(remote):
         question = f"Update {APP_NAME} from {__version__} to {remote}?"
         if ask and not _ask(question, "This takes about a minute.", win):
