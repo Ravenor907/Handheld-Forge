@@ -78,8 +78,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import io.github.ravenor907.handheldforge.core.AppRelease
+import io.github.ravenor907.handheldforge.core.AppUpdate
+import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.Distro
 import io.github.ravenor907.handheldforge.core.DriveTest
+import io.github.ravenor907.handheldforge.core.Downloader
 import io.github.ravenor907.handheldforge.core.Fix
 import io.github.ravenor907.handheldforge.core.ImageKind
 import io.github.ravenor907.handheldforge.core.ImageStore
@@ -87,6 +92,7 @@ import io.github.ravenor907.handheldforge.core.PhoneState
 import io.github.ravenor907.handheldforge.core.Preflight
 import io.github.ravenor907.handheldforge.core.Progress
 import io.github.ravenor907.handheldforge.core.Stage
+import io.github.ravenor907.handheldforge.core.UpdateException
 import io.github.ravenor907.handheldforge.core.VentoyConfig
 import io.github.ravenor907.handheldforge.core.VentoyImport
 import io.github.ravenor907.handheldforge.ui.Banner
@@ -107,8 +113,12 @@ import io.github.ravenor907.handheldforge.usb.UsbSticks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 private const val CACHY = "cachyos-handheld"
 
@@ -160,6 +170,94 @@ private data class VentoyInfo(
 private val FORMAT = Distro(ForgeService.FORMAT_ID, "Format drive", "Empty exFAT", true, 1, null, emptyList())
 private val TOOLS = listOf(VENTOY, FORMAT)
 
+/** Where the Update button's check is. */
+private sealed interface UpdateStep {
+    object None : UpdateStep
+    object Checking : UpdateStep
+    object Newest : UpdateStep
+    data class Ready(val release: AppRelease) : UpdateStep
+    data class Downloading(val version: String, val percent: Int) : UpdateStep
+    /** A checked APK waiting for the installer; [asked] once Android's setting has been opened for it. */
+    data class Downloaded(val apk: File, val asked: Boolean = false) : UpdateStep
+    /** The installer has the APK; it's deleted when the person comes back. */
+    data class Installing(val apk: File) : UpdateStep
+    data class Failed(val message: String) : UpdateStep
+}
+
+/** The Update button's state, held outside the screen so a redrawn screen doesn't lose a check. */
+private object Updater {
+    val step = MutableStateFlow<UpdateStep>(UpdateStep.None)
+
+    /** Bumped when a newly fetched list of systems is ready to be shown. */
+    val listVersion = MutableStateFlow(0)
+    private var current = AtomicBoolean()
+
+    /** An APK is in (or on its way into) the app's cache, so the start-up clean-up must leave it alone. */
+    fun holdsFile() = step.value.let { it is UpdateStep.Downloading || it is UpdateStep.Downloaded || it is UpdateStep.Installing }
+
+    /** Starts a new attempt; [work] reports through the function it gets, which a cancel silences. */
+    private fun run(first: UpdateStep, work: (AtomicBoolean, (UpdateStep) -> Unit) -> Unit) {
+        val cancelled = synchronized(this) {
+            drop()
+            step.value = first
+            current
+        }
+        val report: (UpdateStep) -> Unit = { synchronized(this) { if (!cancelled.get()) step.value = it } }
+        thread(name = "update", isDaemon = true) {
+            try {
+                work(cancelled, report)
+            } catch (e: CancelledException) {
+                // Nothing to say: the person cancelled it.
+            } catch (e: Exception) {
+                report(UpdateStep.Failed((e as? UpdateException)?.message ?: "The update didn't work. Try again."))
+            }
+        }
+    }
+
+    private fun downloader(context: Context) =
+        Downloader(context.cacheDir, { "" }, "HandheldForge-Android/${BuildConfigCompat.versionName(context)}")
+
+    /** Refreshes the list of systems and looks for a newer app. */
+    fun check(context: Context) {
+        if (step.value.let { it == UpdateStep.Checking || it is UpdateStep.Downloading }) return
+        val app = context.applicationContext
+        run(UpdateStep.Checking) { _, report ->
+            if (CatalogStore.fetchNow(app)) {
+                // Read here, off the screen thread, before the screen asks for it.
+                ForgeService.catalog(app)
+                listVersion.update { it + 1 }
+            }
+            val release = AppUpdate.check(downloader(app), AppUpdate.RELEASES, BuildConfigCompat.versionName(app))
+            report(if (release == null) UpdateStep.Newest else UpdateStep.Ready(release))
+        }
+    }
+
+    fun download(context: Context, release: AppRelease) {
+        val app = context.applicationContext
+        run(UpdateStep.Downloading(release.version, 0)) { cancelled, report ->
+            val dir = File(app.cacheDir, "update").apply { mkdirs() }
+            val apk = File.createTempFile("update", ".apk", dir)
+            AppUpdate.download(downloader(app), release, apk, { done, total ->
+                if (total > 0) report(UpdateStep.Downloading(release.version, (done * 100 / total).toInt()))
+            }, cancelled::get)
+            synchronized(this) { if (cancelled.get()) apk.delete() else step.value = UpdateStep.Downloaded(apk) }
+        }
+    }
+
+    /** Stops whatever is going on and deletes the downloaded file. */
+    @Synchronized
+    fun drop() {
+        current.set(true)
+        current = AtomicBoolean()
+        when (val s = step.value) {
+            is UpdateStep.Downloaded -> s.apk.delete()
+            is UpdateStep.Installing -> s.apk.delete()
+            else -> {}
+        }
+        step.value = UpdateStep.None
+    }
+}
+
 val STEPS = Progress.STEPS
 
 private fun stepOf(s: Stage) = Progress.stepOf(s)
@@ -178,6 +276,7 @@ class MainActivity : ComponentActivity() {
     /** Bumped on every resume so the checklist re-reads the phone after a trip to Settings. */
     private val resumeTick = MutableStateFlow(0)
     private var demoPhone: PhoneState? = null
+    private var inFront = false
     private var bootMenu: List<String> = emptyList()
 
     /** Experimental systems (hidden in the catalog) show only after tapping the version number 10 times. */
@@ -197,6 +296,87 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, if (on) "Experimental options on" else "Experimental options off", Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * Hands a downloaded update to Android's installer, first sending the person to the setting that
+     * allows it. Only while the app is in front and no job runs: installing closes the app.
+     */
+    private fun installUpdate(tapped: Boolean = false) {
+        val s = Updater.step.value as? UpdateStep.Downloaded ?: return
+        if (!inFront || Jobs.state.value !is JobState.Idle) return
+        if (!s.apk.exists()) {
+            Updater.step.value = UpdateStep.Failed("The downloaded update is gone. Tap Update to get it again.")
+        } else if (packageManager.canRequestPackageInstalls()) {
+            try {
+                val uri = FileProvider.getUriForFile(this, "$packageName.update", s.apk)
+                startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                )
+                Updater.step.value = UpdateStep.Installing(s.apk)
+            } catch (e: Exception) {
+                Updater.drop()
+                Updater.step.value = UpdateStep.Failed("This phone couldn't open its installer.")
+            }
+        } else if (tapped || !s.asked) {
+            Updater.step.value = s.copy(asked = true)
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                // The sentence on screen still says what to switch on.
+            }
+        }
+    }
+
+    /** The Update button's answer, under the top bar. */
+    @Composable
+    private fun UpdatePanel(idle: Boolean) {
+        val step by Updater.step.collectAsState()
+        // Kept while the panel slides away, so it doesn't empty first.
+        var last by remember { mutableStateOf<UpdateStep>(UpdateStep.None) }
+        val visible = idle && step != UpdateStep.None && step !is UpdateStep.Installing
+        if (visible) last = step
+        LaunchedEffect(step, idle) {
+            if (step == UpdateStep.Newest) {
+                delay(4000)
+                Updater.drop()
+            }
+            installUpdate()
+        }
+        AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp).animateContentSize()) {
+                when (val s = last) {
+                    UpdateStep.Checking -> UpdateRow("Checking for updates...", "Cancel" to Updater::drop)
+                    UpdateStep.Newest -> UpdateRow("You have the newest version")
+                    is UpdateStep.Ready -> UpdateRow(
+                        "Version ${s.release.version} is ready",
+                        "Download and install" to { Updater.download(this@MainActivity, s.release) },
+                    )
+                    is UpdateStep.Downloading ->
+                        UpdateRow("Downloading version ${s.version}: ${s.percent}%", "Cancel" to Updater::drop)
+                    is UpdateStep.Downloaded -> UpdateRow(
+                        if (s.asked) "To install it, switch on \"Allow from this source\" for Handheld Forge, then come back."
+                        else "The update is downloaded.",
+                        "Cancel" to Updater::drop,
+                        (if (s.asked) "Open settings" else "Install") to { installUpdate(tapped = true) },
+                    )
+                    is UpdateStep.Failed -> UpdateRow(s.message, "Close" to Updater::drop)
+                    UpdateStep.None, is UpdateStep.Installing -> {}
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun UpdateRow(text: String, vararg buttons: Pair<String, () -> Unit>) {
+        Banner(text)
+        if (buttons.isNotEmpty()) {
+            Gap(8)
+            Row(horizontalArrangement = RowGap) {
+                buttons.forEach { (label, tap) -> QuietButton(label, modifier = Modifier.weight(1f), onClick = tap) }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Always light system-bar icons: the app is dark regardless of the phone's theme.
@@ -207,15 +387,22 @@ class MainActivity : ComponentActivity() {
         // A fresh start picks up the list fetched last time, even if Android kept the app in memory.
         if (savedInstanceState == null) CatalogStore.reload()
         val catalog = ForgeService.catalog(this)
-        bootMenu = ForgeService.bootMenu(this)
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val demo = if (debuggable) intent.getStringExtra("demo") else null
         labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "confirm-bios", "done-test", "crowded")
         if (demo != null) startDemo(demo, catalog) else {
-            Storage.cleanOnStart(this)
+            if (!Updater.holdsFile()) Storage.cleanOnStart(this)
             CatalogStore.refreshInBackground(this)
         }
-        setContent { App(catalog, demo) }
+        setContent {
+            // Read again when the Update button has fetched a new list.
+            val listVersion by Updater.listVersion.collectAsState()
+            val systems = remember(listVersion) {
+                bootMenu = ForgeService.bootMenu(this)
+                ForgeService.catalog(this)
+            }
+            App(systems, demo)
+        }
     }
 
     override fun onStart() {
@@ -223,9 +410,18 @@ class MainActivity : ComponentActivity() {
         Jobs.setVisible(true)
     }
 
+    override fun onPause() {
+        inFront = false
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        inFront = true
         resumeTick.value++
+        // Back from the installer: it has its own copy by now.
+        if (Updater.step.value is UpdateStep.Installing) Updater.drop()
+        installUpdate()
     }
 
     override fun onStop() {
@@ -487,6 +683,14 @@ class MainActivity : ComponentActivity() {
             if (job is JobState.Idle && demo == null) Storage.refresh(this@MainActivity)
         }
 
+        // A newly fetched list may no longer have the picked system.
+        LaunchedEffect(catalog) {
+            if (distroId != ForgeService.CUSTOM_ID && (catalog + TOOLS).none { it.id == distroId }) {
+                distroId = first
+                confirming = false
+            }
+        }
+
         // Hiding experimental options again shouldn't leave one of them picked.
         LaunchedEffect(labsOn) {
             if (!labsOn && catalog.any { it.id == distroId && it.hidden }) {
@@ -576,19 +780,24 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth()) {
                     Txt("Handheld Forge", Forge.brand)
                     Spacer(Modifier.weight(1f))
+                    // Each word sits in its own tap area, so the layout check can measure the word itself
+                    // (Android reports a tappable thing as at least 48 dp tall).
                     if (labsOn && job is JobState.Idle && !labsTools) {
-                        Txt(
-                            "Labs", Forge.brand.copy(color = Forge.MoltenA),
-                            Modifier.clickable { labsTools = true; confirming = false; importing = false }.padding(horizontal = 6.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.clickable { labsTools = true; confirming = false; importing = false }.padding(horizontal = 6.dp)) {
+                            Txt("Labs", Forge.brand.copy(color = Forge.MoltenA))
+                        }
+                    }
+                    if (job is JobState.Idle) {
+                        Box(Modifier.clickable { Updater.check(this@MainActivity) }.padding(horizontal = 6.dp)) {
+                            Txt("Update", Forge.brand.copy(color = Forge.MoltenA))
+                        }
                     }
                     val taps = remember { MutableInteractionSource() }
-                    Txt(
-                        "v${BuildConfigCompat.versionName(this@MainActivity)}", Forge.brand,
-                        Modifier.clickable(interactionSource = taps, indication = null) { tapVersion() },
-                    )
+                    Box(Modifier.clickable(interactionSource = taps, indication = null) { tapVersion() }) {
+                        Txt("v${BuildConfigCompat.versionName(this@MainActivity)}", Forge.brand)
+                    }
                 }
+                UpdatePanel(idle = job is JobState.Idle)
                 Gap(18)
                 when (val j = job) {
                     is JobState.Running -> Working(j, askStopFirst = demo == "stop")

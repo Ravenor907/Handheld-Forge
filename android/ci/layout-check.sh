@@ -2,7 +2,8 @@
 # Layout check on a phone emulator, run at three screen setups: S25 default (1080x2340, density 450),
 # the owner's S25 as set (1440x3120, density 680, font 0.9; read 2026-11-28) and that with a large
 # font (1.3). Opens the crowded demo screens and fails if a main button is off the screen, a button
-# label wraps onto two lines, or tiles side by side don't keep their titles level.
+# label wraps onto two lines, tiles side by side don't keep their titles level, or (Labs screen) the
+# top bar's name, Labs, Update and version aren't each one line on one row.
 # Regression scenarios from the owner's S25, 2026-11-28: with Labs on, a Ventoy drive and the
 # downloads note showing, "Install Ventoy" was pushed off the screen; "Copy to drive" wrapped
 # and spilled out of its button; CachyOS's title sat lower than its neighbours'.
@@ -41,6 +42,7 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
   done
   size=$1
   dens=$2
+  font=$3
   # The Labs page is scrolled to its end a short step at a time, with a dump after each step.
   steps=()
   if [ "$demo" = labs-tools ]; then
@@ -65,7 +67,7 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
       steps+=("$last")
     done
   fi
-  python3 -I "$CHECK" /tmp/hf-ui.xml "$demo" "$label" "$size" "$dens" "${steps[@]}" || fail=1
+  python3 -I "$CHECK" /tmp/hf-ui.xml "$demo" "$label" "$size" "$dens" "$font" "${steps[@]}" || fail=1
 done
 done
 adb -s "$S" shell wm size reset
