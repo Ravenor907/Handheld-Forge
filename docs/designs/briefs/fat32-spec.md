@@ -13,11 +13,11 @@ Owner, 2026-11-29 05:02: "format any drive as FAT32 with one partition under 32 
 - MBR (sector 0): zeros; `disk_id` (4 bytes) at 440; one entry at 446: `00`, `FE FF FF`, type `0C`, `FE FF FF`, start LBA (u32 LE), sector count (u32 LE); `55 AA` at 510. On 4096-byte sectors the rest of the sector is zero.
 
 ## FAT32 volume
-- Cluster size from the partition's size: up to 260 MiB one cluster = 512 bytes; up to 8 GiB 4096; up to 16 GiB 8192; above that 16384. Never smaller than `sector`. If that gives fewer than 65,525 clusters: refuse as too small.
+- Cluster size from the partition's size: up to 260 MiB one cluster = 512 bytes; up to 8 GiB 4096; up to 16 GiB 8192; above that 16384. Never smaller than `sector`. If that gives fewer than 65,525 clusters: refuse as too small. (At sector 4096 this rule, not the 64 MiB one, sets the smallest drive: about 257 MiB. Same message.)
 - Reserved sectors 32, two FATs, root directory starts at cluster 2.
 - FAT size in sectors: the smallest `f` with `f * sector / 4 >= clusters + 2`, where `clusters = floor((total_sectors - 32 - 2*f) / sectors_per_cluster)`.
 - Boot sector (partition sector 0, copy at sector 6): `EB 58 90`, OEM `MSDOS5.0`, bytes per sector, sectors per cluster, reserved 32, FATs 2, root entries 0, total16 0, media `F8`, fatsz16 0, sectors per track 63, heads 255, hidden sectors = partition start LBA, total32, fatsz32, flags 0, version 0, root cluster 2, FSInfo sector 1, backup boot sector 6, 12 zero bytes, drive number `80`, 0, boot signature `29`, `volume_id` (u32 LE), label `BIOS` padded to 11 with spaces, type `FAT32   `, `55 AA` at 510.
-- FSInfo (sector 1, copy at 7): `52 52 61 41` at 0, `72 72 41 61` at 484, free cluster count at 488, next free cluster at 492, `00 00 55 AA` at 508.
+- FSInfo (sector 1, copy at 7): `52 52 61 41` at 0, `72 72 41 61` at 484, free cluster count at 488 (u32 LE: all clusters minus the root directory's and the files' clusters), next free cluster at 492 (u32 LE: 2 plus the number of used clusters; `FFFFFFFF` when none is free), `00 00 55 AA` at 508.
 - Both FATs: entry 0 = `0FFFFFF8`, entry 1 = `0FFFFFFF`, then the root directory's chain, then each file's chain in order, all contiguous, each ending in `0FFFFFFF`; the rest zero. The whole FAT area is written (zeros included).
 - Root directory: as many clusters as its entries need, zero filled. First entry: volume label `BIOS`, attribute `08`. Then each file in order.
 - File names: if the name is already a valid upper-case 8.3 name, one plain entry. Otherwise long-name entries (UTF-16, checksum of the short name, last-first order) followed by a short alias built the Windows way (strip invalid characters, upper-case, first six characters, `~1`, counting up until unused). Names are compared without case; a second file with the same name is skipped and logged. Characters FAT forbids (`" * / : < > ? \ |` and control characters) are replaced with `_`.
@@ -36,7 +36,7 @@ Owner, 2026-11-29 05:02: "format any drive as FAT32 with one partition under 32 
 
 ## Tests every implementation needs
 - Geometry for drive sizes 64 MiB + 1 MiB (smallest), 256 MiB, 8 GB, 16 GB, 32 GB, 64 GB and 1 TB at sector 512, and 32 GB at 4096: partition end, cluster size, cluster count, FAT size.
-- Refusals: too small, bad sector size, file too big, files don't fit.
+- Refusals: too small, a 128 MiB drive at sector 4096 (too small by the cluster rule), bad sector size, file too big, files don't fit.
 - Names: `MSI.ROM` (plain), `GIGABYTE.bin` (lower-case extension needs a long name), a 40-character name, two names with the same first six characters, forbidden characters, a duplicate.
-- A whole image built into a sparse file: `fsck.fat -n` reports no errors where that tool exists (the desktop's host has it), and reading the files back through the app's own reader gives the same bytes.
+- A whole image built into a sparse file: `fsck.fat -n` reports no errors where that tool exists (the desktop's host has it; it can't skip the partition table, so the test copies the partition's bytes, from its start to its end, into a second sparse file and checks that), and reading the files back through the app's own reader gives the same bytes.
 - Golden values: SHA-256 of all metadata regions (in offset order) for three fixed inputs, written into `tests/fat32_golden.json` by the desktop piece and asserted by both apps' tests.

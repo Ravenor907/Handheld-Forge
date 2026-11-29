@@ -8,17 +8,20 @@ Owner, 2026-11-28: "the app must not need updating to get the latest images". To
 3. **What is shown:** at start, the saved fetched list if it's valid, else the built-in list. An automatic fetch takes effect at the next start (the list never jumps under a finger). A fetch the person asked for takes effect at once if no job is running.
 4. **Checking a fetched list, entry by entry.** A bad entry is dropped and the rest are kept; a bad file (not JSON, schema not 1, no enabled entry left) is thrown away whole. An entry is dropped when:
    - it fails the checks the built-in loader already makes (https only, known format, pattern rules, required fields);
-   - its `public_key` is not a key file shipped inside the app;
-   - the built-in list has the same id with a first image that requires a signature, and the fetched entry's first image doesn't, or names another key.
+   - its `public_key` is set and is not exactly `keys/<name>.pub` (name: letters, digits, `-`, `_` only) naming a key file shipped inside the app;
+   - the built-in list has the same id and its first image requires a signature, and the fetched entry names another key, or any of its images does not require a signature where the built-in image at the same position does, or it has an image beyond the built-in's count that does not require one;
+   - the built-in list has the same id and a fetched image has no `checksum_url` where the built-in image at the same position has one;
+   - the built-in list has the same id and a fetched `iso_url` or `checksum_url` is on a host that the built-in entry uses nowhere (in any image's `iso_url`, `checksum_url` or `latest_page`). So a known system can't be pointed at a new server by the fetched list; a publisher moving servers needs an app update.
    A dropped built-in id falls back to its built-in entry, so a system never disappears because of a bad fetch.
 5. **Labs** entries never replace a regular system's id (as today).
 6. **Saved copy:** the validated text is saved in the app's own data folder, written to a temporary file and renamed. A newer app version's built-in list wins over a saved copy made by an older app version (store the app version with the copy).
-7. **Privacy page** (`docs/privacy.md`) says this in plain words: once a day the app reads its list of systems from raw.githubusercontent.com.
+7. **Privacy page** (`docs/privacy.md`, written by the coordinator at the end) says this in plain words: once a day the app reads its list of systems from raw.githubusercontent.com.
 
 ## Tests every implementation needs
 - A good fetched list replaces the built-in one; a new system id appears; a changed address is used.
 - Not JSON, wrong schema, over 256 KB, timeout, HTTP error: built-in list stays, nothing saved.
 - One bad entry (http address, unknown format): only that entry is dropped; if it was a built-in id, the built-in entry is used.
 - Signature downgrade for Bazzite (first image no longer requires a signature, or another key): the built-in Bazzite entry is used.
+- For a built-in id: an added image that needs no signature (Bazzite), a dropped `checksum_url` (CachyOS), an address on a host the built-in entry doesn't use (SteamOS), `public_key` set to `keys/../distros.json`: each time the built-in entry is used. A new id on any https host is accepted.
 - No second fetch inside 24 hours; a fetch after 24 hours; an asked-for check always fetches.
 - A saved copy from an older app version is ignored.

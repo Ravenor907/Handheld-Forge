@@ -7,8 +7,8 @@ Read first: `builder-rules.md` and `catalog-refresh-spec.md` in this folder. Wor
 
 ## Files
 - Read: `handheld_forge/config.py` (the loader and its checks), `handheld_forge/download.py` lines 168-200 (`cache_dir`, `_request`, `fetch_text`), `handheld_forge/settings.py`, `handheld_forge/installer.py` lines 229-265 and 442-468 (`latest_version`, `run_update`), `handheld_forge/gui.py` lines 836-905 (start-up and the version menu), `handheld_forge/cli.py` (where the catalog is loaded), tests `tests/test_config_and_gui.py` (catalog tests) and `tests/test_download.py` (how a test web server is used).
-- You own: new `handheld_forge/catalog_refresh.py` (validate, merge, decide when to fetch, save), its call sites in `config.py`, `gui.py`, `cli.py` and `installer.py`, new `tests/test_catalog_refresh.py`, and the desktop wording in `docs/details.md`.
-- Out of scope: Android; `fat32.py` and the BIOS tool; the JSON files themselves; `docs/privacy.md` (the phone piece already added the line; change it only if the desktop differs, and say so).
+- You own: new `handheld_forge/catalog_refresh.py` (validate, merge, decide when to fetch, save), its call sites in `config.py`, `gui.py`, `cli.py` and `installer.py`, new `tests/test_catalog_refresh.py`. Docs wording goes in the report (see `builder-rules.md`).
+- Out of scope: Android; `fat32.py` and the BIOS tool; the JSON files themselves; the docs pages (wording goes in the report).
 
 ## Done, as checks (write the tests first)
 1. `tests/test_catalog_refresh.py` covers every item under "Tests every implementation needs" in `catalog-refresh-spec.md`, with a local test web server and an injected clock; the address is a parameter so tests never touch the network.

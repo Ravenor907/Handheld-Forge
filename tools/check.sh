@@ -1,13 +1,13 @@
 #!/bin/bash
 # All of Handheld Forge's checks on this PC, before any push to main:
 # desktop lint and tests (GUI headless), the catalog's download links, the Android build and unit tests.
-# Build output goes to RAM (/tmp/handheld-forge-build, emptied at the end); the Python test tools
+# Build output goes to RAM (/tmp/handheld-forge-build/check, emptied at the end); the Python test tools
 # live in ~/.cache/handheld-forge/check-venv so they don't download again after a reboot.
 #   tools/check.sh
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo"
-build=/tmp/handheld-forge-build
+build=/tmp/handheld-forge-build/check  # its own folder: builders use /tmp/handheld-forge-build/<piece>
 venv=$HOME/.cache/handheld-forge/check-venv
 trap 'rm -rf "$build"' EXIT
 mkdir -p "$build"
@@ -31,8 +31,8 @@ step "Catalog: download links"
 python3 -B tests/check_catalog_links.py
 
 step "Android: build and unit tests"
-echo 'allprojects { layout.buildDirectory.set(new File("/tmp/handheld-forge-build/out/${project.name}")) }' > "$build/ram.gradle"
-distrobox enter dev -- bash -c "cd '$repo/android' && ANDROID_HOME=\$HOME/Android/Sdk ./gradlew --no-daemon -q \
+echo 'allprojects { layout.buildDirectory.set(new File("/tmp/handheld-forge-build/check/out/${project.name}")) }' > "$build/ram.gradle"
+distrobox enter dev -- bash -c "cd '$repo/android' && ANDROID_HOME=\$HOME/Android/Sdk ./gradlew --no-daemon -q --max-workers=8 \
   -I $build/ram.gradle --project-cache-dir $build/cache -Pkotlin.project.persistent.dir=$build/kotlin \
   :app:assembleDebug :app:testDebugUnitTest"
 

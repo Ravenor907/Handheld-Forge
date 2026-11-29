@@ -7,8 +7,8 @@ Read first: `builder-rules.md` and `catalog-refresh-spec.md` in this folder. Wor
 
 ## Files
 - Read: `android/app/src/main/java/io/github/ravenor907/handheldforge/core/Catalog.kt`, `core/Json.kt`, `Labs.kt`, `ForgeService.kt` lines 655-684 (`catalog`, `bootMenu`, `catalogText`), `core/Downloader.kt` (only its small text-fetch helper and User-Agent; find them with grep), `MainActivity.kt` lines 185-225 (start-up) and where `ForgeService.catalog` is called (grep), `android/app/build.gradle.kts` lines 1-40 (how the list and keys become assets), tests `core/CoreTests.kt` lines 60-110 and `core/MiniHttp.kt` (the test web server).
-- You own: new `core/CatalogRefresh.kt` (pure logic: validate, merge, decide when to fetch; no Android classes, so unit tests run on the PC), a small Android wrapper for the saved copy and the background fetch, the call sites listed above, new `core/CatalogRefreshTest.kt`, and the privacy line in `docs/privacy.md`.
-- Out of scope: an update button or any new screen element (the next piece adds it and will call your "fetch now" function, so give it one clear entry point and name it in the report); the desktop app; the JSON files themselves.
+- You own: new `core/CatalogRefresh.kt` (pure logic: validate, merge, decide when to fetch; no Android classes, so unit tests run on the PC), a small Android wrapper for the saved copy and the background fetch, the call sites listed above, new `core/CatalogRefreshTest.kt`. The privacy wording goes in the report (see `builder-rules.md`).
+- Out of scope: an update button or any new screen element (the next piece adds it and will call your "fetch now" function, so give it exactly this entry point: object `CatalogStore` with `fun fetchNow(context: Context): Boolean`, blocking, to be called off the main thread, true when a valid list was fetched and saved); the desktop app; the JSON files themselves.
 
 ## Done, as checks (write the tests first)
 1. `CatalogRefreshTest` covers every item under "Tests every implementation needs" in `catalog-refresh-spec.md`, with `MiniHttp` standing in for GitHub and an injected clock. The address is a parameter so tests never touch the network.
