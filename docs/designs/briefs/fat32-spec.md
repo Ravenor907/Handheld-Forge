@@ -40,3 +40,14 @@ Owner, 2026-11-29 05:02: "format any drive as FAT32 with one partition under 32 
 - Names: `MSI.ROM` (plain), `GIGABYTE.bin` (lower-case extension needs a long name), a 40-character name, two names with the same first six characters, forbidden characters, a duplicate.
 - A whole image built into a sparse file: `fsck.fat -n` reports no errors where that tool exists (the desktop's host has it; it can't skip the partition table, so the test copies the partition's bytes, from its start to its end, into a second sparse file and checks that), and reading the files back through the app's own reader gives the same bytes.
 - Golden values: SHA-256 of all metadata regions (in offset order) for three fixed inputs, written into `tests/fat32_golden.json` by the desktop piece and asserted by both apps' tests.
+
+## Settled by the desktop writer (2026-11-29; the phone must do the same)
+Where the text above was silent or clashed, `handheld_forge/fat32.py` decides, and `tests/fat32_golden.json` holds the resulting hashes:
+1. "Regions" include the zeroed areas: the whole first 1 MiB (the MBR is in it), all 32 reserved sectors, both FATs, the root directory, and the drive's last 33 sectors. Regions never overlap. A golden hash is over the regions' bytes joined in offset order.
+2. If file data reaches into the last 33 sectors, the zeroed tail starts after the file's last sector.
+3. Names: trailing dots and spaces are removed; a name left empty becomes `_`; control characters are 0-31 and 127-159; a lone surrogate becomes `_`; a name over 255 UTF-16 units is refused.
+4. "The same name without case" compares one character at a time, upper-cased (as Kotlin's `uppercaseChar` does).
+5. Short alias: leading dots and spaces dropped, split at the last dot, characters outside A-Z, 0-9 and ``!#$%&'()-@^_`{}~`` removed, only a-z upper-cased, an empty base becomes `_`. From `~10` on the base gets shorter. Every name that reads as 8.3 without case is reserved first, so an alias never equals another file's name.
+6. Volume label entry: name and attribute only, no time stamps. Creation tenths byte is 0. Years are clamped to 1980-2107.
+7. Zip: names are also split at `\`; only the last part is used, so `..` and absolute paths can't leave the top folder. Password-protected zips, methods other than stored or deflated, and zips with no files are refused before anything is erased.
+8. **Before the drive is touched, every file is read to its end once** (zip members with their CRC check). A damaged zip ("This zip file is damaged. Download it again.") or a file that is no longer the planned size ("<name> changed size while it was being copied. Start again.") stops the job with the drive as it was. The same errors during the copy itself stop it too.
