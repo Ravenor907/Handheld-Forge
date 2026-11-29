@@ -40,8 +40,12 @@ class CatalogRefresh(
 
     /** The saved copies where they are still good, else the built-in lists. Never touches the network. */
     fun load(): Lists {
-        val main = saved(MAIN)?.let { check(it.text, shippedMain) }
-        val labs = saved(LABS)?.let { check(it.text, shippedLabs) }
+        // A saved copy that is refused goes, so it can't cost its time budget at every start.
+        fun usable(name: String, builtIn: List<Distro>) = saved(name)?.let { copy ->
+            check(copy.text, builtIn).also { if (it == null) File(dir, name).delete() }
+        }
+        val main = usable(MAIN, shippedMain)
+        val labs = usable(LABS, shippedLabs)
         return Lists(
             main?.first ?: shippedMain,
             labs?.first ?: shippedLabs,
@@ -83,6 +87,9 @@ class CatalogRefresh(
         } catch (e: TimeoutException) {
             thread(isDaemon = true) { c.disconnect() }
             throw IOException("timed out")
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("interrupted")
         } catch (e: ExecutionException) {
             throw e.cause ?: e
         }
@@ -134,19 +141,24 @@ class CatalogRefresh(
 
     /**
      * The usable entries and the boot menu lines (null if the file has none), or null for a file to
-     * throw away. A dropped entry with a built-in id is replaced by the built-in one.
+     * throw away. A dropped entry with a built-in id is replaced by the built-in one. All the file's
+     * patterns share [MATCH_MS]; a file that uses it up is thrown away.
      */
     private fun check(text: String, builtIn: List<Distro>): Pair<List<Distro>, List<String>?>? = runCatching {
         val root = Json.parse(text) as Map<*, *>
         require(root["schema"] == 1L)
         val seen = HashSet<String>()
+        val deadline = System.nanoTime() + MATCH_MS * 1_000_000
         var usable = false
         val list = (root["distros"] as List<*>).mapNotNull { raw ->
             val id = (raw as? Map<*, *>)?.get("id") as? String
             if (id == null || !seen.add(id)) return@mapNotNull null
             // An id stays in its own file, so a Labs system can't show as a regular one.
             if (id in known && builtIn.none { it.id == id }) return@mapNotNull null
-            val entry = runCatching { entry(raw) }.getOrNull()
+            val left = (deadline - System.nanoTime()) / 1_000_000
+            require(left > 0) { "out of time" }
+            val entry = runCatching { entry(raw, left) }.getOrNull()
+            require(System.nanoTime() < deadline) { "out of time" }
             if (entry?.enabled == true) usable = true
             entry ?: builtIn.firstOrNull { it.id == id }
         }
@@ -156,7 +168,7 @@ class CatalogRefresh(
     private fun strings(list: List<*>): List<String>? = list.filterIsInstance<String>().takeIf { it.size == list.size }
 
     /** One fetched entry, or null (or an exception) when it must be dropped. */
-    private fun entry(raw: Map<*, *>): Distro? {
+    private fun entry(raw: Map<*, *>, matchMs: Long): Distro? {
         // First, what could hang the loader or wrap round in it.
         val tooLong = (raw["images"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().any { img ->
             (img["latest_pattern"] as? String).orEmpty().length > MAX_PATTERN ||
@@ -166,7 +178,7 @@ class CatalogRefresh(
         val size = raw["min_drive_gb"]
         if ("min_drive_gb" in raw && (size !is Long || size !in 1L..MAX_DRIVE_GB)) return null
         // The built-in loader's own checks, on a list holding just this entry.
-        val d = Catalog.parse("""{"schema":1,"distros":[${encode(raw)}]}""").single()
+        val d = Catalog.parse("""{"schema":1,"distros":[${encode(raw)}]}""", matchMs).single()
         val steps = raw["install_steps"] as? List<*>
         if (steps != null && strings(steps) == null) return null
         val key = d.publicKey

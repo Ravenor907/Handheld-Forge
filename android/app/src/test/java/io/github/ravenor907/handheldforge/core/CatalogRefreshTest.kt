@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
@@ -197,6 +198,8 @@ class CatalogRefreshTest {
     /** A pattern that matches nothing but takes for ever to say so on a long run of "a". */
     private val endless = "(.*a){20}$"
 
+    private val slow = "https://e.example/" + "a".repeat(60) + "!.iso"
+
     private fun lookup(id: String, pattern: String, url: String) =
         """{"id":"$id","name":"$id","enabled":true,"images":[{"label":"a","iso_url":"$url","checksum_url":null,""" +
             """"latest_page":"https://e.example/p","latest_pattern":"$pattern"}]}"""
@@ -204,15 +207,13 @@ class CatalogRefreshTest {
     @Test(timeout = 15_000)
     fun patternsAndAddressesCannotHangOrBloatTheList() {
         val start = "https://e.example/"
-        val slow = start + "a".repeat(60) + "!.iso"
         val long = start + "x".repeat(2001 - start.length)
         val ok = start + "os-1.iso"
         val atLimit = "os-(1)" + "x?".repeat(97) // 200 characters
         serve(
             adding(
                 listOf(
-                    lookup("slow", endless, slow),
-                    lookup("wordy", atLimit + "y", ok + "y"),
+                    lookup("wordy", atLimit + "y", start + "os-1y.iso"),
                     entry("long", long),
                     lookup("fine", atLimit, ok),
                     entry("edge", long.dropLast(1)),
@@ -224,6 +225,29 @@ class CatalogRefreshTest {
         val ids = refresh().load().main.map { it.id }
         assertTrue(System.nanoTime() - began < 10_000_000_000L)
         assertEquals(listOf("fine", "edge") + shipped.map { it.id }, ids)
+    }
+
+    /** The shipped list with three more entries whose patterns never finish. */
+    private fun hostile() = adding((1..3).joinToString(",") { lookup("slow$it", endless, slow) })
+
+    private fun assertWithinOneBudget(work: () -> Unit) {
+        val began = System.nanoTime()
+        work()
+        assertTrue(System.nanoTime() - began < 4_000_000_000L)
+    }
+
+    @Test(timeout = 15_000)
+    fun aFileWithSeveralSlowPatternsIsRefusedWithinOneBudget() {
+        serve(hostile())
+        assertWithinOneBudget { assertNothingSaved() }
+    }
+
+    @Test(timeout = 15_000)
+    fun aSavedCopyThatRunsOutOfTimeIsDeleted() {
+        val copy = File(dir, "distros.json")
+        copy.writeText("1000 $clock\n" + hostile())
+        assertWithinOneBudget { assertEquals(shipped, refresh().load().main) }
+        assertFalse(copy.exists())
     }
 
     @Test(timeout = 5_000)

@@ -109,6 +109,31 @@ class CatalogTest {
         ).map { it.id })
     }
 
+    /** A busy phone must never lose a built-in system, so its patterns are matched in-process. */
+    @Test
+    fun builtInListsAreParsedWithoutStartingAThread() {
+        val lists = listOf("distros.json", "labs.json").map { repoFile("handheld_forge/$it").readText() }
+        // By name: the Android compile classpath has no java.lang.management, the test's JVM does.
+        val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val count = Class.forName("java.lang.management.ThreadMXBean").getMethod("getTotalStartedThreadCount")
+        val before = count.invoke(bean) as Long
+        repeat(20) { lists.forEach { text -> Catalog.parse(text).forEach { d -> d.images.forEach { it.build } } } }
+        // Room for the JVM's own threads; a thread per pattern would be at least 40.
+        assertTrue(count.invoke(bean) as Long - before < 20)
+    }
+
+    @Test
+    fun aBuildThatCouldNotBeReadInTimeIsTriedAgain() {
+        // Long enough that the match is still running when the wait for it begins.
+        val url = "https://e.example/" + "x".repeat(500_000) + "-7.iso"
+        val img = ImageSource("a", url, null, null, false, "https://e.example/p", "-(7)")
+        // Stands in for running out of time: the wait for an interrupted thread fails at once.
+        Thread.currentThread().interrupt()
+        assertEquals(null, img.build)
+        assertTrue("the interrupt was swallowed", Thread.interrupted())
+        assertEquals("7", img.build)
+    }
+
     @Test
     fun rejectsUnknownFormat() {
         val bad = """{"schema":1,"distros":[{"id":"x","name":"X","enabled":true,"format":"raw-xz",

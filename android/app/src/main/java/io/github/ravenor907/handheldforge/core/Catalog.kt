@@ -7,14 +7,17 @@ const val MATCH_MS = 2_000L
 
 /**
  * Runs [match] with [pattern] on [text] for at most [limitMs]; a fetched list brings its own patterns.
- * A time-out, running out of stack or a bad pattern is a failure, which callers take as no match.
+ * A time-out, running out of stack, a bad pattern or no new thread is a failure, which callers take
+ * as no match.
  * The match has its own thread because Android's matcher copies the text before it starts, so the
  * caller can only stop waiting there. Where the matcher reads through [Timed], the thread ends too.
  */
 fun <T> timedMatch(pattern: String, text: String, limitMs: Long = MATCH_MS, match: (Regex, CharSequence) -> T): Result<T> {
     val task = FutureTask { match(Regex(pattern), Timed(text, System.nanoTime() + limitMs * 1_000_000)) }
-    Thread(task).apply { isDaemon = true }.start()
-    return runCatching { task.get(limitMs, TimeUnit.MILLISECONDS) }
+    return runCatching {
+        Thread(task).apply { isDaemon = true }.start()
+        task.get(limitMs, TimeUnit.MILLISECONDS)
+    }.onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
 }
 
 /** A text that stops being readable at [deadline]. */
@@ -47,8 +50,18 @@ data class ImageSource(
 ) {
     val filename: String get() = isoUrl.trimEnd('/').substringAfterLast('/')
 
-    val build: String? by lazy {
-        latestPattern?.let { p -> timedMatch(p, isoUrl) { re, url -> re.find(url)?.groupValues?.get(1) }.getOrNull() }
+    private var found: String? = null
+
+    /** Set by [Catalog.parse]. An image made any other way works it out on first use, under the time
+     * limit; a failure isn't remembered. */
+    val build: String? get() = found ?: match(MATCH_MS)
+
+    /** The build named in [isoUrl], remembered. Null [limitMs]: in-process, with no limit. */
+    internal fun match(limitMs: Long?): String? {
+        val pattern = latestPattern ?: return null
+        val first = { re: Regex, url: CharSequence -> re.find(url)?.groupValues?.get(1) }
+        found = if (limitMs == null) first(Regex(pattern), isoUrl) else timedMatch(pattern, isoUrl, limitMs, first).getOrNull()
+        return found
     }
 
     /** The same source pointed at another build. */
@@ -96,8 +109,19 @@ object Catalog {
     @Suppress("UNCHECKED_CAST")
     fun bootMenu(text: String): List<String> = root(text)["boot_menu"] as? List<String> ?: emptyList()
 
+    /**
+     * [matchMs] is for a fetched list: the time all its patterns share. Null, for the built-in
+     * lists, matches them in-process with no limit, so a busy phone can't lose a system.
+     */
     @Suppress("UNCHECKED_CAST")
-    fun parse(text: String): List<Distro> {
+    fun parse(text: String, matchMs: Long? = null): List<Distro> {
+        val deadline = matchMs?.let { System.nanoTime() + it * 1_000_000 }
+        // Rounded up, so a match that times out always leaves the deadline behind.
+        fun left(): Long? = deadline?.let {
+            val ns = it - System.nanoTime()
+            if (ns <= 0) throw CatalogException("out of time")
+            (ns + 999_999) / 1_000_000
+        }
         val root = root(text)
         val seen = HashSet<String>()
         return (root["distros"] as List<Map<String, Any?>>).map { raw ->
@@ -116,7 +140,7 @@ object Catalog {
             }
             for (img in images) {
                 if ((img.latestPage == null) != (img.latestPattern == null)) throw CatalogException("$id: latest_page and latest_pattern go together")
-                if (img.latestPattern != null && img.build == null) throw CatalogException("$id: latest_pattern doesn't match its own iso_url")
+                if (img.latestPattern != null && img.match(left()) == null) throw CatalogException("$id: latest_pattern doesn't match its own iso_url")
                 for (url in listOfNotNull(img.isoUrl, img.checksumUrl, img.signatureUrl, img.latestPage)) {
                     if (!url.startsWith("https://")) throw CatalogException("$id: only https URLs allowed ($url)")
                 }
