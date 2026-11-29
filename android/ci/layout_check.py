@@ -19,14 +19,14 @@ def main():
     found = dict(nodes(open(path, encoding="utf-8").read()))
     problems = []
     if demo == "labs-tools":
-        # One more dump per scroll step; the last is the end of the page, where the BIOS card's button must be.
+        # One more dump per scroll step; the last is the page's end, where the BIOS card's button must be.
         views = [found] + [dict(nodes(open(f, encoding="utf-8").read())) for f in sys.argv[6:]]
         for button in ("Test", "Check", label):
             heights = [d[button][3] - d[button][1] for d in views if button in d]
             if not heights:
                 problems.append(f'tool button "{button}" is not on the page')
             elif max(heights) > 30 * dp:
-                problems.append(f'tool button "{button}" wraps onto more than one line ({max(heights)} px tall)')
+                problems.append(f'tool button "{button}" wraps onto more than one line ({max(heights)} px)')
             elif max(heights) < 12 * dp:
                 problems.append(f'tool button "{button}" is never wholly on screen ({max(heights)} px tall)')
         found = views[-1]
