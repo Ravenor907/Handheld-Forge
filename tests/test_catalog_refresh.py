@@ -381,6 +381,22 @@ class PatternTests(Base):
         self.assertFalse((self.tmp / "saved/distros.json").exists())
         self.assertEqual(catalog_refresh.built_in(), self.refresh().load())
 
+    def test_matches_that_fail_use_up_the_budget_too(self):
+        real, calls = config.match_build, []
+
+        def slow_failure(pattern, *a, **more):
+            if pattern in config.built_in_patterns():
+                return real(pattern, *a, **more)
+            calls.append(pattern)
+            time.sleep(0.2)
+            raise config.MatchError("the helper died")
+
+        self.serve(listing(*(slow_system(f"s{i}") for i in range(6)), new_system("companion")))
+        with mock.patch.object(config, "match_build", slow_failure):
+            self.assertFalse(self.refresh().fetch())
+        self.assertLessEqual(len(calls), 3)  # 0.2 s each from one 0.5 s budget, not six tries
+        self.assertFalse((self.tmp / "saved/distros.json").exists())
+
     def test_a_pattern_that_does_not_compile_drops_its_entry_alone(self):
         self.assertEqual(["companion"], [d.id for d in self.fetched(slow_system("bad", "(")).main])
 
@@ -507,7 +523,8 @@ class BuiltInRuleTests(Base):
 
     def test_file_names(self):
         for name in ("..", ".hidden", "", "images.txt", "Images.TXT", "a%2fb.iso", "x.iso?y",
-                     "a" * 201):
+                     "a" * 201, "bazzite.iso.verified", "X.ISO.VERIFIED", "x.iso.part",
+                     "x.iso.part.expected", "x.tmp"):  # the last five: the image store's own endings
             bad = new_system("bad")
             bad["images"][0]["iso_url"] = "https://new.example/" + name
             self.assertEqual(["companion"], [d.id for d in self.fetched(bad).main], name)

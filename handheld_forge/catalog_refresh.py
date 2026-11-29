@@ -144,9 +144,11 @@ class _Finder:
             if self.left <= 0 or self.stop.is_set():
                 raise config.MatchTimeout("out of time")
             start = time.monotonic()
-            self.found[pattern, url] = config.match_build(
-                pattern, url, timeout=self.left, running=self.running, stop=self.stop)
-            self.left -= time.monotonic() - start
+            try:
+                self.found[pattern, url] = config.match_build(
+                    pattern, url, timeout=self.left, running=self.running, stop=self.stop)
+            finally:  # a match that fails has used its time too
+                self.left -= time.monotonic() - start
         return self.found.get((pattern, url))
 
 

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .store import INDEX
+from .store import INDEX, LEFTOVER_SUFFIXES
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 CATALOG_PATH = PACKAGE_DIR / "distros.json"
@@ -92,9 +92,11 @@ def match_build(pattern: str, text: str, newest: bool = False, timeout: float | 
 
 def safe_file_name(url: str) -> bool:
     """Whether the address ends in a name that can be saved as it is: nothing hidden, nothing that
-    walks out of the folder, and not the image store's own index."""
+    walks out of the folder, and not one of the image store's own files (its index, or the marker
+    that says another image is verified)."""
     name = url.rsplit("/", 1)[-1]
-    return bool(re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}", name)) and name.lower() != INDEX
+    return (bool(re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}", name))
+            and name.lower() != INDEX and not name.lower().endswith(LEFTOVER_SUFFIXES))
 
 
 def host_of(url: str) -> str | None:
