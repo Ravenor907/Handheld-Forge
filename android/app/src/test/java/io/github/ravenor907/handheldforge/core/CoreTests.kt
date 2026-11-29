@@ -257,6 +257,24 @@ class DownloaderTest {
         assertEquals(sum, dl.newestBuild(sum) {})
     }
 
+    @Test(timeout = 15_000)
+    fun newestBuildGivesUpOnAPatternThatHangsOrRunsOutOfStack() {
+        val old = "https://dl/h/os-260628.iso"
+        for ((pattern, page) in listOf(
+            """os-(\d{6})|(.*a){20}$""" to "a".repeat(60) + "!",
+            """os-(\d{6})|(?:a|b)*x""" to "ab".repeat(500_000),
+        )) {
+            val img = ImageSource("Handheld", old, null, null, false, "https://dl/download", pattern)
+            assertEquals("260628", img.build)
+            files["/download"] = page.toByteArray()
+            val logs = ArrayList<String>()
+            val start = System.nanoTime()
+            assertEquals(img, dl.newestBuild(img, 300) { logs.add(it) })
+            assertTrue(System.nanoTime() - start < 3_000_000_000L)
+            assertEquals(1, logs.size)
+        }
+    }
+
     @Test
     fun newestBuildFromThePublishersPage() {
         // CachyOS names each build by date: the download page's newest link wins, and the catalog's

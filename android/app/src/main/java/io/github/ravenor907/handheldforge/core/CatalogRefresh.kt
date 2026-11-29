@@ -5,6 +5,11 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 
 /**
  * The list of systems, fetched from the repo on GitHub so a changed address or a new system needs no
@@ -30,7 +35,7 @@ class CatalogRefresh(
     private val shippedMain = Catalog.parse(builtInMain)
     private val shippedLabs = builtInLabs?.let { runCatching { Catalog.parse(it) }.getOrNull() }.orEmpty()
 
-    /** What every fetched entry is held against: both built-in lists, so no id escapes by moving file. */
+    /** What every fetched entry is held against, and which ids belong to which file. */
     private val known = (shippedLabs + shippedMain).associateBy { it.id }
 
     /** The saved copies where they are still good, else the built-in lists. Never touches the network. */
@@ -64,9 +69,26 @@ class CatalogRefresh(
         false
     }
 
+    /**
+     * At most [timeoutMs] for the whole of it. The request has its own thread: a server that drips
+     * bytes keeps every single read short, and closing a connection can itself wait for the server.
+     */
     private fun download(url: String): String {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
         val c = URI(url).toURL().openConnection() as HttpURLConnection
+        val task = FutureTask { read(c, deadline) }
+        thread(isDaemon = true) { task.run() }
+        return try {
+            task.get(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            thread(isDaemon = true) { c.disconnect() }
+            throw IOException("timed out")
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    private fun read(c: HttpURLConnection, deadline: Long): String {
         try {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
@@ -122,6 +144,8 @@ class CatalogRefresh(
         val list = (root["distros"] as List<*>).mapNotNull { raw ->
             val id = (raw as? Map<*, *>)?.get("id") as? String
             if (id == null || !seen.add(id)) return@mapNotNull null
+            // An id stays in its own file, so a Labs system can't show as a regular one.
+            if (id in known && builtIn.none { it.id == id }) return@mapNotNull null
             val entry = runCatching { entry(raw) }.getOrNull()
             if (entry?.enabled == true) usable = true
             entry ?: builtIn.firstOrNull { it.id == id }
@@ -133,6 +157,14 @@ class CatalogRefresh(
 
     /** One fetched entry, or null (or an exception) when it must be dropped. */
     private fun entry(raw: Map<*, *>): Distro? {
+        // First, what could hang the loader or wrap round in it.
+        val tooLong = (raw["images"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>().any { img ->
+            (img["latest_pattern"] as? String).orEmpty().length > MAX_PATTERN ||
+                ADDRESSES.any { (img[it] as? String).orEmpty().length > MAX_ADDRESS }
+        }
+        if (tooLong) return null
+        val size = raw["min_drive_gb"]
+        if ("min_drive_gb" in raw && (size !is Long || size !in 1L..MAX_DRIVE_GB)) return null
         // The built-in loader's own checks, on a list holding just this entry.
         val d = Catalog.parse("""{"schema":1,"distros":[${encode(raw)}]}""").single()
         val steps = raw["install_steps"] as? List<*>
@@ -140,6 +172,7 @@ class CatalogRefresh(
         val key = d.publicKey
         if (key != null && (!KEY.matches(key) || key !in keys)) return null
         val old = known[d.id] ?: return d
+        if (d.minDriveGb < old.minDriveGb) return null
         if (old.images.firstOrNull()?.requireSignature == true) {
             if (d.publicKey != old.publicKey) return null
             if (d.images.withIndex().any { (i, img) -> !img.requireSignature && old.images.getOrNull(i)?.requireSignature != false }) return null
@@ -178,6 +211,10 @@ class CatalogRefresh(
         private const val LABS = "labs.json"
         private const val CAP = 256 * 1024
         private const val DAY_MS = 24 * 60 * 60 * 1000L
+        private const val MAX_PATTERN = 200
+        private const val MAX_ADDRESS = 2000
+        private const val MAX_DRIVE_GB = 4096L
+        private val ADDRESSES = listOf("iso_url", "checksum_url", "signature_url", "latest_page")
         private val KEY = Regex("keys/[A-Za-z0-9_-]+\\.pub")
     }
 }

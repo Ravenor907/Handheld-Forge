@@ -1,5 +1,36 @@
 package io.github.ravenor907.handheldforge.core
 
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+
+const val MATCH_MS = 2_000L
+
+/**
+ * Runs [match] with [pattern] on [text] for at most [limitMs]; a fetched list brings its own patterns.
+ * A time-out, running out of stack or a bad pattern is a failure, which callers take as no match.
+ * The match has its own thread because Android's matcher copies the text before it starts, so the
+ * caller can only stop waiting there. Where the matcher reads through [Timed], the thread ends too.
+ */
+fun <T> timedMatch(pattern: String, text: String, limitMs: Long = MATCH_MS, match: (Regex, CharSequence) -> T): Result<T> {
+    val task = FutureTask { match(Regex(pattern), Timed(text, System.nanoTime() + limitMs * 1_000_000)) }
+    Thread(task).apply { isDaemon = true }.start()
+    return runCatching { task.get(limitMs, TimeUnit.MILLISECONDS) }
+}
+
+/** A text that stops being readable at [deadline]. */
+private class Timed(private val text: String, private val deadline: Long) : CharSequence {
+    private var reads = 0
+    override val length: Int get() = text.length
+
+    override fun get(index: Int): Char {
+        if (++reads % 1024 == 0 && System.nanoTime() - deadline > 0) throw IllegalStateException("timed out")
+        return text[index]
+    }
+
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = text.substring(startIndex, endIndex)
+    override fun toString(): String = text
+}
+
 /** The shared catalog (handheld_forge/distros.json), the same file the desktop app reads. */
 data class ImageSource(
     val label: String,
@@ -16,7 +47,9 @@ data class ImageSource(
 ) {
     val filename: String get() = isoUrl.trimEnd('/').substringAfterLast('/')
 
-    val build: String? get() = latestPattern?.let { Regex(it).find(isoUrl)?.groupValues?.get(1) }
+    val build: String? by lazy {
+        latestPattern?.let { p -> timedMatch(p, isoUrl) { re, url -> re.find(url)?.groupValues?.get(1) }.getOrNull() }
+    }
 
     /** The same source pointed at another build. */
     fun at(newBuild: String): ImageSource =

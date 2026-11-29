@@ -76,12 +76,17 @@ class Downloader(
     }
 
     /** The newest build named on the publisher's page, or the catalog's own when there's none. */
-    fun newestBuild(img: ImageSource, log: LogFn): ImageSource {
+    fun newestBuild(img: ImageSource, log: LogFn): ImageSource = newestBuild(img, MATCH_MS, log)
+
+    /** As above, with another time limit for the search of the page. */
+    fun newestBuild(img: ImageSource, matchMs: Long, log: LogFn): ImageSource {
         val page = img.latestPage ?: return img
         val newest = try {
-            Regex(img.latestPattern!!).findAll(fetchText(page, 4 shl 20)).map { it.groupValues[1] }.maxOrNull()
+            timedMatch(img.latestPattern!!, fetchText(page, 4 shl 20), matchMs) { re, text ->
+                re.findAll(text).map { it.groupValues[1] }.maxOrNull()
+            }.getOrThrow()
         } catch (e: Exception) {
-            log("Couldn't read $page (${e.message}); using the known build")
+            log("Couldn't read $page (${e.message ?: "the search took too long"}); using the known build")
             return img
         }
         if (newest == null || newest <= img.build!!) return img

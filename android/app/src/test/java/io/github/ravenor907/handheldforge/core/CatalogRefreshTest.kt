@@ -8,6 +8,7 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import kotlin.concurrent.thread
 
 class CatalogRefreshTest {
     private val builtIn = repoFile("handheld_forge/distros.json").readText()
@@ -192,4 +193,107 @@ class CatalogRefreshTest {
         assertEquals(shipped, refresh(version = 1001).load().main)
         assertTrue(refresh(version = 1001).refreshIfDue())
     }
+
+    /** A pattern that matches nothing but takes for ever to say so on a long run of "a". */
+    private val endless = "(.*a){20}$"
+
+    private fun lookup(id: String, pattern: String, url: String) =
+        """{"id":"$id","name":"$id","enabled":true,"images":[{"label":"a","iso_url":"$url","checksum_url":null,""" +
+            """"latest_page":"https://e.example/p","latest_pattern":"$pattern"}]}"""
+
+    @Test(timeout = 15_000)
+    fun patternsAndAddressesCannotHangOrBloatTheList() {
+        val start = "https://e.example/"
+        val slow = start + "a".repeat(60) + "!.iso"
+        val long = start + "x".repeat(2001 - start.length)
+        val ok = start + "os-1.iso"
+        val atLimit = "os-(1)" + "x?".repeat(97) // 200 characters
+        serve(
+            adding(
+                listOf(
+                    lookup("slow", endless, slow),
+                    lookup("wordy", atLimit + "y", ok + "y"),
+                    entry("long", long),
+                    lookup("fine", atLimit, ok),
+                    entry("edge", long.dropLast(1)),
+                ).joinToString(","),
+            ),
+        )
+        val began = System.nanoTime()
+        assertTrue(refresh().fetch())
+        val ids = refresh().load().main.map { it.id }
+        assertTrue(System.nanoTime() - began < 10_000_000_000L)
+        assertEquals(listOf("fine", "edge") + shipped.map { it.id }, ids)
+    }
+
+    @Test(timeout = 5_000)
+    fun aMatchIsGivenUpEvenWhenTheEngineNeverReadsThroughTheWrapper() {
+        // Android's matcher copies the text with toString() first, so a clock in the wrapper never runs.
+        assertTrue(timedMatch("a", "a", 300) { _, _ -> Thread.sleep(60_000) }.isFailure)
+        assertTrue(timedMatch(endless, "a".repeat(60) + "!", 300) { re, t -> re.find(t) }.isFailure)
+        assertTrue(timedMatch("((?:a|b)*)x", "ab".repeat(500_000), 300) { re, t -> re.find(t) }.isFailure)
+        assertTrue(timedMatch("(", "a", 300) { re, t -> re.find(t) }.isFailure)
+        assertEquals("1", timedMatch("os-(1)", "os-1", 300) { re, t -> re.find(t)!!.groupValues[1] }.getOrThrow())
+    }
+
+    @Test
+    fun aDriveSizeOutOfRangeOrBelowTheBuiltInOneFallsBack() {
+        val size = Regex("\"min_drive_gb\": \\d+")
+        // The first size in the file is Bazzite's.
+        for (bad in listOf("4294967296", "0", "-1", "4097", "16.5", "\"64\"", "null", "1")) {
+            assertFallsBack("bazzite-deck", renamed.replaceFirst(size, "\"min_drive_gb\": $bad"))
+        }
+        serve(adding(entry("big", "https://e.example/x.iso", "\"min_drive_gb\":4096,")))
+        assertTrue(refresh().fetch())
+        assertEquals(4096, refresh().load().main.first().minDriveGb)
+    }
+
+    @Test
+    fun anIdStaysInItsOwnFile() {
+        // The real built-in entries, so no other check can be what drops them.
+        fun cut(list: String, from: String, to: String) =
+            "{" + list.substringAfter("\"id\": \"$from\"").substringBefore("\"id\": \"$to\"").let { "\"id\": \"$from\"$it" }
+                .trimEnd().removeSuffix("{").trimEnd().removeSuffix(",")
+        serve(
+            adding(cut(builtInLabs, "batocera", "systemrescue")),
+            adding(cut(builtIn, "steamos", "cachyos-handheld"), builtInLabs),
+        )
+        assertTrue(refresh().fetch())
+        assertEquals(shipped, refresh().load().main)
+        assertEquals(listOf("batocera", "systemrescue"), refresh().load().labs.map { it.id })
+    }
+
+    /** Sends [start], then [drip] a byte every 200 ms for 6 seconds at most. */
+    private fun assertCutOff(start: String, drip: String) {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { s ->
+            thread(isDaemon = true) {
+                runCatching {
+                    s.accept().use { sock ->
+                        val out = sock.getOutputStream()
+                        out.write(start.toByteArray())
+                        for (c in drip.take(30)) {
+                            out.write(c.code)
+                            out.flush()
+                            Thread.sleep(200)
+                        }
+                    }
+                }
+            }
+            val began = System.nanoTime()
+            assertNothingSaved(refresh(port = s.localPort, timeoutMs = 500))
+            assertTrue(System.nanoTime() - began < 2_000_000_000L)
+        }
+    }
+
+    @Test
+    fun aDrippedBodyIsCutOffAtTheLimit() = assertCutOff("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n", builtIn)
+
+    @Test
+    fun drippedHeadersAreCutOffAtTheLimit() = assertCutOff("HTTP/1.1 200 OK\r\n", "X-Slow: " + "a".repeat(100))
+
+    /** With no length given, closing the connection looks like the end of the file. */
+    @Test
+    fun aListCutOffAtTheLimitIsNotTakenAsWhole() =
+        assertCutOff("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n$builtIn", " ".repeat(100))
 }
+
