@@ -292,9 +292,9 @@ def sources_for(path, name: str | None = None):
     if not found:
         raise ValueError("The zip has no files in it.")
     if any(i.flag_bits & 1 for i in found):
-        raise ValueError("The zip is password protected. Unpack it and pick the BIOS file.")
+        raise ValueError("The zip is password protected. Unpack it and pick the file.")
     if any(i.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for i in found):
-        raise ValueError("This kind of zip can't be opened here. Unpack it and pick the BIOS file.")
+        raise ValueError("This kind of zip can't be opened here. Unpack it and pick the file.")
 
     def opener(info):
         def open_member():

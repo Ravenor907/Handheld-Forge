@@ -33,7 +33,7 @@ from pathlib import Path
 from . import drivetest, exfat, fat32, ntfs, rawwrite, ventoy, ventoy_config
 from .blockdev import FdDisk, cancelled
 from .download import cache_dir
-from .drives import Drive
+from .drives import Drive, find_drive
 from .imagekind import SNIFF_BYTES, ImageKind, decoder, sniff
 from .rawwrite import Cancelled, RawWriteError
 from .udisks import UDisks, UDisksError, object_path_for
@@ -45,7 +45,7 @@ CHUNK = 4 << 20
 BOOTABLE = {"iso", "img", "wim", "vhd", "vhdx", "efi", "vtoy"}  # what Ventoy lists in its menu
 PACKED = {"xz", "gz", "bz2", "zip"}
 DOS_TYPE_EXFAT = "0x07"
-DOS_TYPE_LINUX = "0x83"
+GPT_TYPE_LINUX = "0fc63daf-8483-4772-8e79-3d69d8477de4"  # ext4 on GPT: no 2 TB limit
 FS_NAMES = {"exfat": "exFAT", "fat32": "FAT32", "ntfs": "NTFS", "ext4": "ext4"}
 RAW_FORMATS = ("fat32", "ntfs")  # written by the app itself, so Linux asks for the password
 # What a damaged compressed file raises while it's opened or unpacked.
@@ -146,6 +146,8 @@ def _drive_names(files, fs: str) -> tuple[list[fat32.Placed], list[str]]:
             continue
         if len(name.encode("utf-8")) > 255 if fs == "ext4" else len(name.encode("utf-16-le")) > 510:
             raise ValueError(f"The name {name[:40]}... is too long.")
+        if fs == "ext4" and name == "lost+found":  # ext4 keeps that folder for itself
+            raise ValueError("ext4 keeps the name lost+found for itself. Give the file another name.")
         seen.add(fat32._key(name))
         kept.append(fat32.Placed(i, name, size, 0))
     return kept, skipped
@@ -154,6 +156,13 @@ def _drive_names(files, fs: str) -> tuple[list[fat32.Placed], list[str]]:
 def _ntfs_plan(files, sector: int, blocks: int) -> ntfs.Plan:
     volume_id = int.from_bytes(os.urandom(8), "little")
     return ntfs.plan(blocks * sector, sector, files, volume_id, datetime.now(timezone.utc))
+
+
+def _room(fs: str, size: int) -> int:
+    """What files may add up to on a mounted exFAT or ext4 drive, kept on the safe side so a file
+    that can't fit is refused before the erase: ext4 keeps 5% for root plus its tables, exFAT
+    starts at 1 MiB and needs its tables and whole clusters."""
+    return int(size * 0.93) if fs == "ext4" else int((size - (1 << 20)) * 0.98)
 
 
 def format_files(drive: Drive, fs: str, path: Path | None, name: str | None = None):
@@ -168,7 +177,7 @@ def format_files(drive: Drive, fs: str, path: Path | None, name: str | None = No
             raise ValueError("Windows keeps that name for itself. Give the file another name.")
     else:
         _drive_names(files, fs)
-        if sum(size for _, size in files) > drive.size:
+        if sum(size for _, size in files) > _room(fs, drive.size):
             raise ValueError(fat32.NO_FIT)
     return files, sources
 
@@ -186,8 +195,8 @@ def format_drive(
     **open_kw,
 ) -> tuple[list[str], bool]:
     """Format drive: one partition of the picked file system, empty, or holding a file (under
-    `name`) or everything in a zip. Returns the names on the drive, and whether it was ejected
-    (only then is it safe to unplug)."""
+    `name`) or everything in a zip. Every format ejects at the end. Returns the names on the
+    drive, and whether it was ejected (only then is it safe to unplug)."""
     if fs == "fat32":
         return bios_drive(drive, path, name, stage, log, cancel, udisks, verify, **open_kw)
     if fs == "ntfs":
@@ -201,10 +210,15 @@ def format_drive(
 def _format_udisks(drive, fs, path, name, stage, log, cancel, udisks, verify, **open_kw):
     """exFAT or ext4, labeled USB DRIVE, across the whole drive. udisks does it with no password;
     if it can't make exFAT, the app formats it itself (password). A file is copied onto the
-    mounted partition, read back, and the partition unmounted."""
+    mounted partition, read back, the partition unmounted and the drive ejected."""
     ud = udisks or UDisks()
+    if open_kw.get("recheck", True):  # the same drive as on the confirm screen, still a safe target
+        fresh = find_drive(drive.path)
+        if fresh is None or not fresh.eligible or fresh.size != drive.size:
+            raise RawWriteError(f"{drive.path} changed since you picked it. Pick it again.")
+        drive = fresh
     log_drive(drive, log)
-    if drive.size > exfat.MBR_MAX_SECTORS * 512:
+    if fs == "exfat" and drive.size > exfat.MBR_MAX_SECTORS * 512:
         raise RawWriteError(exfat.TOO_BIG)
     block = object_path_for(drive.name)
     if ud.is_system_device(block):
@@ -224,10 +238,10 @@ def _format_udisks(drive, fs, path, name, stage, log, cancel, udisks, verify, **
             raise Cancelled()
         stage("write", 0, 0)
         log("Creating a fresh partition table")
-        ud.format_disk(block, "dos")
+        ud.format_disk(block, "gpt" if fs == "ext4" else "dos")
         log(f'Formatting {FS_NAMES[fs]}, label "{label}"')
         if fs == "ext4":  # take-ownership: the person owns the top folder, not root
-            part = ud.create_partition(block, 1 << 20, 0, DOS_TYPE_LINUX, "", "ext4",
+            part = ud.create_partition(block, 1 << 20, 0, GPT_TYPE_LINUX, "", "ext4",
                                        {"label": label, "take-ownership": True})
         else:
             part = ud.create_partition(block, 1 << 20, 0, DOS_TYPE_EXFAT, "", "exfat", {"label": label})
@@ -261,8 +275,10 @@ def _format_udisks(drive, fs, path, name, stage, log, cancel, udisks, verify, **
                 ud.unmount(part)
             except UDisksError as e:
                 log(f"Couldn't unmount the drive ({e}). Eject it from the file manager before unplugging it.")
+    stage("eject", 0, 0)
+    ejected = eject(drive, log, ud)
     stage("done", 1, 1)
-    return [f.name for f in kept], False
+    return [f.name for f in kept], ejected
 
 
 def _mount_new(ud: UDisks, block: str, cancel) -> Path:

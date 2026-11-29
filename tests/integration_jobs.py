@@ -86,7 +86,7 @@ def main() -> int:
     work = Path(tempfile.mkdtemp())
 
     # Format drive: udisks first.
-    jobs.format_drive(drive_for(dev), log=log)
+    jobs.format_drive(drive_for(dev), log=log, **kw)
     p = wait_for("Format (udisks)", lambda: [x for x in parts(dev) if x.get("fstype") == "exfat"])
     if p[0].get("label") != "USB DRIVE":
         fail("Format (udisks)", f"label is {p[0].get('label')!r}")
