@@ -459,7 +459,7 @@ class Fat32CliTests(Fat32Base):
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.dir)}), \
                 mock.patch.object(cli, "list_drives", return_value=[self.drive]), \
                 mock.patch.object(jobs, "bios_drive", return_value=result) as fat, \
-                mock.patch.object(jobs, "format_drive") as exfat_job, \
+                mock.patch.object(jobs, "_format_udisks", return_value=([], False)) as exfat_job, \
                 redirect_stdout(out), redirect_stderr(err):
             self.assertFalse(settings.load().labs)
             code = cli.main(["format", "--device", "/dev/sdz", "--yes", *args])
@@ -493,16 +493,16 @@ class Fat32CliTests(Fat32Base):
         self.assertNotIn("safe to unplug", out)
         self.assertIn("Eject", out)
 
-    def test_a_file_without_fat32_is_refused(self):
+    def test_a_name_without_a_file_is_refused(self):
         src = self.dir / "b.rom"
         src.write_bytes(b"x")
-        for args in (["--file", str(src)], ["--name", "MSI.ROM"], ["--fat32", "--name", "MSI.ROM"]):
+        for args in (["--name", "MSI.ROM"], ["--fat32", "--name", "MSI.ROM"]):
             with self.subTest(args=args):
                 code, fat, exfat_job, out = self.run_cli(*args)
                 self.assertEqual(1, code)
                 fat.assert_not_called()
                 exfat_job.assert_not_called()
-                self.assertIn("--fat32" if args[0] == "--file" else "--file", out)
+                self.assertIn("--file", out)
 
     def test_a_file_that_does_not_fit_is_refused_before_asking(self):
         src = self.dir / "big.bin"
