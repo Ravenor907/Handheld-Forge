@@ -626,7 +626,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 bios = null
                                 ForgeService.startBios(
-                                    this@MainActivity, Uri.parse(pick.uri), if (pick.zip) "" else biosName.trim(), stick.key, stick.label,
+                                    this@MainActivity, Uri.parse(pick.uri), if (pick.zip) "" else biosName.trim(), stick.key, stick.label, stick.sizeBytes,
                                 )
                             }
                         } else LabsTools(
@@ -1025,11 +1025,10 @@ class MainActivity : ComponentActivity() {
         Txt("Erase this drive?", Forge.title)
         Gap(16)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            val more = if (pick.names.size > 6) " and ${pick.names.size - 6} more" else ""
             Txt(
                 "Everything on it will be erased. It gets one FAT32 partition of just under 32 GB at most (any space beyond " +
                     "that is left unformatted) with " +
-                    if (pick.zip) "these files from ${pick.file}: ${pick.names.take(6).joinToString(", ")}$more." else "${pick.file} on it.",
+                    if (pick.zip) "these files from ${pick.file}: ${BiosJob.shortNames(pick.names)}." else "${pick.file} on it.",
                 Forge.hint,
             )
             Gap(14)
@@ -1317,7 +1316,7 @@ class MainActivity : ComponentActivity() {
             Gap(8)
             Txt(
                 when {
-                    ok && bios -> "${j.drive} now holds ${j.message.lines().joinToString(", ")}. " +
+                    ok && bios -> "${j.drive} now holds ${BiosJob.shortNames(j.message.lines())}. " +
                         if (ForgeService.FLAG_RELEASED in j.flags) {
                             "It's safe to unplug."
                         } else {

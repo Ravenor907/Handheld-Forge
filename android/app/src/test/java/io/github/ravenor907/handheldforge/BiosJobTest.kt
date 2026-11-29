@@ -54,9 +54,10 @@ class BiosJobTest {
         onOpen: () -> Unit = {},
         onClose: () -> Unit = {},
         onErase: () -> Unit = {},
+        expected: Long = dev.sizeBytes,
         open: () -> InputStream = { ByteArrayInputStream(bytes) },
     ) = BiosJob.run(
-        open, name, size, cache,
+        open, name, size, cache, expected,
         { use ->
             gate.enter("stick", 0)!!.use {
                 opened++
@@ -197,5 +198,50 @@ class BiosJobTest {
             BiosJob.look({ ByteArrayInputStream(rom) }, "a.rom", 100L shl 20, cache, disk.sizeBytes)
         }
         assertCacheEmpty()
+    }
+
+    @Test
+    fun aDriveThatIsNotTheConfirmedSizeIsNeverWritten() {
+        // -1: the confirm screen didn't know the size.
+        for (confirmed in listOf(disk.sizeBytes + 512, -1L)) {
+            var erased = false
+            val e = assertThrows(IOException::class.java) {
+                run(rom, "MSI.ROM", expected = confirmed, onErase = { erased = true })
+            }
+            assertEquals("This isn't the drive you confirmed. Check the drive and start again.", e.message)
+            assertFalse(erased)
+            assertUntouched()
+            assertDriveFree()
+            assertCacheEmpty()
+        }
+    }
+
+    @Test
+    fun aFailureAfterTheFirstWriteSaysTheDriveIsUnfinished() {
+        var writes = 0
+        val failing = object : BlockDevice by disk {
+            override fun write(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {
+                if (++writes > 1) throw IOException("the drive stopped answering")
+                disk.write(lba, blocks, buf, offset)
+            }
+        }
+        var erased = false
+        assertThrows(IOException::class.java) { run(rom, "a.rom", dev = failing, onErase = { erased = true }) }
+        assertEquals(2, writes)
+        assertTrue(erased)
+        assertEquals("The drive is unfinished, so make it again before using it.", BiosJob.driveState(erased))
+        assertEquals("The drive wasn't changed.", BiosJob.driveState(false))
+        // Some drive errors have no full stop of their own.
+        for (message in listOf("No media in the drive", "No media in the drive.")) {
+            assertEquals("No media in the drive. The drive wasn't changed.", BiosJob.failure(message, false))
+        }
+        assertDriveFree()
+    }
+
+    @Test
+    fun onlySixFileNamesAreListed() {
+        val names = (1..7).map { "f$it" }
+        assertEquals("f1, f2, f3, f4, f5, f6", BiosJob.shortNames(names.take(6)))
+        assertEquals("f1, f2, f3, f4, f5, f6 and 1 more", BiosJob.shortNames(names))
     }
 }

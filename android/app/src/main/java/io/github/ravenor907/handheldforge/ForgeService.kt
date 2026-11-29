@@ -67,7 +67,9 @@ class ForgeService : Service() {
                 distroId == FORMAT_ID || distroId == VENTOY_ID -> runTool(distroId, stickKey, intent.getBooleanExtra(EXTRA_SECURE_BOOT, true))
                 distroId == IMPORT_ID -> runImport(intent.getStringArrayListExtra(EXTRA_URIS).orEmpty().map { Uri.parse(it) }, stickKey)
                 distroId == TEST_ID -> runTest(stickKey)
-                distroId == BIOS_ID && file != null -> runBios(file, intent.getStringExtra(EXTRA_NAME).orEmpty(), stickKey)
+                distroId == BIOS_ID && file != null -> runBios(
+                    file, intent.getStringExtra(EXTRA_NAME).orEmpty(), stickKey, intent.getLongExtra(EXTRA_BYTES, -1L),
+                )
                 distroId == CHECK_ID -> runCheck(intent.getStringExtra(EXTRA_CHECK_DISTRO), file, stickKey)
                 file != null -> runFile(file, stickKey)
                 else -> run(distroId, stickKey)
@@ -210,7 +212,7 @@ class ForgeService : Service() {
     }
 
     /** Labs: a FAT32 drive holding a BIOS file, or everything in the maker's zip, for a board's flash tool. */
-    private fun runBios(uri: Uri, newName: String, stickKey: String) {
+    private fun runBios(uri: Uri, newName: String, stickKey: String, expectedBytes: Long) {
         val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HandheldForge:write")
         wake.acquire(60 * 60 * 1000L)
@@ -224,7 +226,7 @@ class ForgeService : Service() {
             val sticks = UsbSticks(this)
             val result = BiosJob.run(
                 { contentResolver.openInputStream(uri) ?: throw IOException("Couldn't open $picked") },
-                newName.ifBlank { picked }, size, cacheDir,
+                newName.ifBlank { picked }, size, cacheDir, expectedBytes,
                 { use ->
                     val device = sticks.device(stickKey) ?: throw IOException("The USB drive was unplugged.")
                     sticks.open(device).use { s ->
@@ -243,16 +245,13 @@ class ForgeService : Service() {
         } catch (e: CancelledException) {
             Jobs.finish(
                 Outcome.CANCELLED,
-                listOfNotNull(
-                    Jobs.cancelReason,
-                    if (erased) "The drive is unfinished, so make it again before using it." else "The drive wasn't changed.",
-                ).joinToString(" "),
+                listOfNotNull(Jobs.cancelReason, BiosJob.driveState(erased)).joinToString(" "),
                 setOf(FLAG_BIOS),
             )
             done("Stopped")
         } catch (e: Exception) {
             Jobs.log("${e.javaClass.simpleName}: ${e.message}")
-            Jobs.finish(Outcome.ERROR, e.message ?: e.javaClass.simpleName, setOf(FLAG_BIOS))
+            Jobs.finish(Outcome.ERROR, BiosJob.failure(e.message ?: e.javaClass.simpleName, erased), setOf(FLAG_BIOS))
             done("The BIOS drive wasn't made")
         } finally {
             if (wake.isHeld) wake.release()
@@ -638,15 +637,20 @@ class ForgeService : Service() {
         /** The BIOS drive was let go of cleanly, so it can be unplugged. */
         const val FLAG_RELEASED = "released"
         const val EXTRA_NAME = "name"
+        const val EXTRA_BYTES = "bytes"
 
-        /** Labs: make a BIOS update drive (erases it). [name] is what a single file is called on it. */
-        fun startBios(context: Context, uri: Uri, name: String, stickKey: String, stickLabel: String) {
+        /**
+         * Labs: make a BIOS update drive (erases it). [name] is what a single file is called on it,
+         * [driveBytes] the size of the drive that was confirmed (null: unknown, so the job refuses).
+         */
+        fun startBios(context: Context, uri: Uri, name: String, stickKey: String, stickLabel: String, driveBytes: Long?) {
             Jobs.begin(BIOS_NAME, stickLabel, local = true)
             val i = Intent(context, ForgeService::class.java)
                 .putExtra(EXTRA_DISTRO, BIOS_ID)
                 .putExtra(EXTRA_STICK, stickKey)
                 .putExtra(EXTRA_URI, uri.toString())
                 .putExtra(EXTRA_NAME, name)
+                .putExtra(EXTRA_BYTES, driveBytes ?: -1L)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             ContextCompat.startForegroundService(context, i)
         }
@@ -812,12 +816,25 @@ internal object BiosJob {
             Look(zip, driveBytes?.let { d -> plan(s, d, 512).files.map { it.name } } ?: s.files.map { it.first })
         }
 
+    /** What a job that stopped or failed left behind. */
+    fun driveState(erased: Boolean): String =
+        if (erased) "The drive is unfinished, so make it again before using it." else "The drive wasn't changed."
+
+    /** An error's message, then what it left behind. */
+    fun failure(message: String, erased: Boolean): String = "${message.trimEnd('.')}. ${driveState(erased)}"
+
+    /** The first six names, so a zip with many files doesn't fill the screen. */
+    fun shortNames(names: List<String>): String =
+        names.take(6).joinToString(", ") + if (names.size > 6) " and ${names.size - 6} more" else ""
+
     /** Makes the drive. [withDrive] opens it, runs what it's given and lets the drive go again. */
     fun run(
         open: () -> InputStream,
         name: String,
         size: Long,
         cache: File,
+        /** The size of the drive the confirm screen showed; -1 when it wasn't known. */
+        expectedBytes: Long,
         withDrive: ((BlockDevice) -> Unit) -> Unit,
         stage: StageFn,
         log: LogFn,
@@ -830,6 +847,10 @@ internal object BiosJob {
         var released = true
         try {
             withDrive { dev ->
+                // The drive is found again by its USB port, so it may have been swapped since the confirm screen.
+                if (dev.sizeBytes != expectedBytes) {
+                    throw IOException("This isn't the drive you confirmed. Check the drive and start again.")
+                }
                 val p = plan(s, dev.sizeBytes, dev.blockSize)
                 val watched = object : BlockDevice by dev {
                     override fun write(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {

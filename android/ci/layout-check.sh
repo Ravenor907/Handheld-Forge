@@ -50,8 +50,16 @@ for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create bo
     for i in 1 2 3 4 5 6 7 8 9 10; do
       adb -s "$S" shell input swipe $((w / 2)) $((h * 65 / 100)) $((w / 2)) $((h * 40 / 100)) 600
       sleep 1
+      # Both copies go first, so a dump that fails can't pass an old one off as the new screen.
+      rm -f /tmp/hf-ui-$i.xml
+      adb -s "$S" shell rm -f /sdcard/hf-ui.xml
       adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
       adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui-$i.xml
+      if ! grep -q '</hierarchy>' /tmp/hf-ui-$i.xml; then
+        echo "Layout check: FAILED, no screen dump arrived for $demo after scrolling"
+        fail=1
+        break
+      fi
       cmp -s "$last" /tmp/hf-ui-$i.xml && break
       last=/tmp/hf-ui-$i.xml
       steps+=("$last")
