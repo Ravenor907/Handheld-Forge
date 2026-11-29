@@ -243,6 +243,13 @@ class CatalogRefreshTest {
     }
 
     @Test(timeout = 15_000)
+    fun aSlowPatternInTheLastEntryRefusesTheFileToo() {
+        // No entry follows it, so only the look at the clock after the entry can refuse the file.
+        serve("""{"schema":1,"distros":[${entry("fine", "https://e.example/os-1.iso")},${lookup("slow", endless, slow)}]}""")
+        assertWithinOneBudget { assertNothingSaved() }
+    }
+
+    @Test(timeout = 15_000)
     fun aSavedCopyThatRunsOutOfTimeIsDeleted() {
         val copy = File(dir, "distros.json")
         copy.writeText("1000 $clock\n" + hostile())

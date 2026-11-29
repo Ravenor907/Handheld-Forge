@@ -155,10 +155,11 @@ class CatalogRefresh(
             if (id == null || !seen.add(id)) return@mapNotNull null
             // An id stays in its own file, so a Labs system can't show as a regular one.
             if (id in known && builtIn.none { it.id == id }) return@mapNotNull null
-            val left = (deadline - System.nanoTime()) / 1_000_000
-            require(left > 0) { "out of time" }
-            val entry = runCatching { entry(raw, left) }.getOrNull()
-            require(System.nanoTime() < deadline) { "out of time" }
+            // Whole milliseconds: a match that ran out of time can come back a little before the deadline.
+            fun left() = (deadline - System.nanoTime()) / 1_000_000
+            require(left() > 0) { "out of time" }
+            val entry = runCatching { entry(raw, left()) }.getOrNull()
+            require(left() > 0) { "out of time" }
             if (entry?.enabled == true) usable = true
             entry ?: builtIn.firstOrNull { it.id == id }
         }
