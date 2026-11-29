@@ -166,6 +166,18 @@ object Ntfs {
         return base.all { it.code < 128 } && base.uppercase(Locale.ROOT) in RESERVED_NAMES
     }
 
+    private fun refusal(name: String) = "Windows keeps the name $name for itself. Give the file another name."
+
+    /** Refuses [name] (already cleaned) when Windows keeps it for a device: exFAT takes it, Windows doesn't. */
+    internal fun refuseDeviceName(name: String) = require(!reserved(name)) { refusal(name) }
+
+    /** Refuses a name [plan] would leave out for good: a device's, or one of NTFS's own files'. */
+    internal fun refuseName(raw: String) {
+        val name = Fat32.clean(raw)
+        refuseDeviceName(name)
+        require(SYSTEM_NAMES.none { foldKey(it) == foldKey(name) || collationKey(it) == collationKey(name) }) { refusal(name) }
+    }
+
     private class Kept(val source: Int, val name: String, val size: Long)
 
     /** The same cleaning as FAT32, no two names that NTFS itself would take for one, none that Windows keeps. */

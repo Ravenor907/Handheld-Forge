@@ -75,4 +75,11 @@ class FormatChoiceTest {
         )
         assertFalse("empty" in screen(DriveFormat.EXFAT, zip = false).warning)
     }
+
+    @Test
+    fun aRefusedDriveTurnsTheEraseButtonOff() {
+        for (f in DriveFormat.entries) {
+            for (zip in listOf(null, true, false)) assertFalse(f.label, formatScreen(f, zip, false, size, refused = true).eraseOn)
+        }
+    }
 }

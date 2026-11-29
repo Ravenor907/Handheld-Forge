@@ -4,6 +4,7 @@ import io.github.ravenor907.handheldforge.core.BlockDevice
 import io.github.ravenor907.handheldforge.core.BulkOnly
 import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.DriveGate
+import io.github.ravenor907.handheldforge.core.ExFatFiles
 import io.github.ravenor907.handheldforge.core.ExFatVolume
 import io.github.ravenor907.handheldforge.core.Ext4
 import io.github.ravenor907.handheldforge.core.FakeUsbDrive
@@ -22,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
@@ -455,5 +457,76 @@ class BiosJobTest {
             assertEquals(listOf("a.iso"), look(format, 5_000_000_000).names)
             assertThrows(IllegalArgumentException::class.java) { look(format, 70_000_000_000) }
         }
+    }
+
+    @Test
+    fun aNameTheFormatKeepsForItselfIsRefusedBeforeAnythingIsWritten() {
+        val cases = listOf(
+            Triple(DriveFormat.NTFS, "CON.txt", "Windows keeps the name CON.txt for itself."),
+            Triple(DriveFormat.NTFS, "\$MFT", "Windows keeps the name \$MFT for itself."),
+            Triple(DriveFormat.EXFAT, "nul", "Windows keeps the name nul for itself."),
+            Triple(DriveFormat.EXFAT, "com1.bin", "Windows keeps the name com1.bin for itself."),
+            Triple(DriveFormat.EXT4, "lost+found", "ext4 keeps the name lost+found for itself."),
+        )
+        for ((format, name, start) in cases) {
+            val message = "$start Give the file another name."
+            // On its own, and as one member of a zip.
+            for ((bytes, picked) in listOf(rom to name, zip("ok.bin" to note, "dir/$name" to rom) to "board.zip")) {
+                val atPick = assertThrows(IllegalArgumentException::class.java) {
+                    BiosJob.look({ ByteArrayInputStream(bytes) }, picked, bytes.size.toLong(), cache, disk.sizeBytes, format)
+                }
+                assertEquals(message, atPick.message)
+                var erased = false
+                val atRun = assertThrows(IllegalArgumentException::class.java) {
+                    BiosJob.run(
+                        { ByteArrayInputStream(bytes) }, picked, bytes.size.toLong(), cache, disk.sizeBytes, { use -> use(disk) },
+                        { _, _, _ -> }, {}, { false }, verify = true, onErase = { erased = true }, format = format,
+                    )
+                }
+                assertEquals(message, atRun.message)
+                assertFalse(erased)
+                assertUntouched()
+                assertCacheEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun namesOnlyAnotherFormatKeepsStillGoOn() {
+        for ((format, name) in listOf(DriveFormat.EXT4 to "CON.txt", DriveFormat.NTFS to "lost+found", DriveFormat.EXFAT to "\$MFT")) {
+            val look = BiosJob.look({ ByteArrayInputStream(rom) }, name, rom.size.toLong(), cache, disk.sizeBytes, format)
+            assertEquals(listOf(name), look.names)
+        }
+    }
+
+    @Test
+    fun exfatTakesForOneNameWhatTheDriveTakesForOne() {
+        val pairs = (0 until 0x10000).map { it.toChar() }.filter { it.uppercaseChar() != it }
+        for (c in pairs) {
+            val kept = ExFatFiles.plan(disk.sizeBytes, 512, listOf("a$c" to 0L, "A${c.uppercaseChar()}" to 0L))
+            assertEquals("U+%04X".format(c.code), 1, kept.size)
+        }
+    }
+
+    @Test
+    fun aDriveAFormatCantBeMadeOnIsSaidBeforeAnyFileIsPicked() {
+        val huge = 3L shl 40
+        for (format in listOf(DriveFormat.EXFAT, DriveFormat.NTFS, DriveFormat.EXT4)) {
+            val said = BiosJob.refusal(format, huge)
+            assertTrue("${format.label}: $said", said != null && "2 TB" in said)
+        }
+        for (format in DriveFormat.entries) {
+            assertEquals(null, BiosJob.refusal(format, 64_000_000_000))
+            assertEquals(null, BiosJob.refusal(format, null))
+        }
+    }
+
+    @Test
+    fun theFormatJobStaysAwakeAsLongAsTheImportJob() {
+        // The service can't run in a unit test, so this reads what it asks Android for.
+        val source = File("src/main/java/io/github/ravenor907/handheldforge/ForgeService.kt").readText()
+        fun wake(job: String) = source.substringAfter("private fun $job(").substringAfter("wake.acquire(").substringBefore(")")
+        assertEquals("4 * 60 * 60 * 1000L", wake("runImport"))
+        assertEquals(wake("runImport"), wake("runBios"))
     }
 }

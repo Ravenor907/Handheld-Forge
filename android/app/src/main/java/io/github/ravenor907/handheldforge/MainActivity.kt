@@ -756,6 +756,14 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = confirming && job is JobState.Idle) { confirming = false }
         BackHandler(enabled = importing && !confirming && job is JobState.Idle) { importing = false }
         BackHandler(enabled = labsTools && job is JobState.Idle) { labsTools = false }
+        // Why the chosen format can't be made on this drive: said before Erase can be tapped, file or no file.
+        var driveError by remember { mutableStateOf("") }
+        LaunchedEffect(confirming, distroId, driveFormat, stick?.key, stick?.sizeBytes) {
+            driveError = ""
+            if (confirming && distroId == ForgeService.FORMAT_ID) {
+                driveError = withContext(Dispatchers.IO) { BiosJob.refusal(driveFormat, stick?.sizeBytes) } ?: ""
+            }
+        }
         // Leaving the confirm screen forgets the choice, the picked file and why the last one couldn't be used.
         LaunchedEffect(confirming) {
             if (!confirming) {
@@ -875,7 +883,7 @@ class MainActivity : ComponentActivity() {
                     } else if (confirming && distro != null && stick != null) {
                         val pick = bios?.takeIf { stick.hasPermission && it.stick == stick.key }
                         val format = if (distroId == ForgeService.FORMAT_ID) {
-                            formatScreen(driveFormat, pick?.zip, biosReading, stick.sizeBytes)
+                            formatScreen(driveFormat, pick?.zip, biosReading, stick.sizeBytes, driveError.isNotEmpty())
                         } else {
                             null
                         }
@@ -886,7 +894,8 @@ class MainActivity : ComponentActivity() {
                             formatChoice = {
                                 if (format != null) {
                                     FormatChoice(
-                                        format, driveFormat, pick, biosName, biosError, biosReading,
+                                        format, driveFormat, pick, biosName,
+                                        driveError.ifEmpty { if (pick == null) biosError else "" }, biosReading,
                                         onFormat = { chosen ->
                                             // Not while a file is being read: its check is for the format chosen then.
                                             if (!biosReading && chosen != driveFormat) {
@@ -1299,7 +1308,7 @@ class MainActivity : ComponentActivity() {
         if (reading) {
             Gap(8)
             Txt("Reading the file...", Forge.hint.copy(color = Forge.MoltenA))
-        } else if (pick == null && error.isNotEmpty()) {
+        } else if (error.isNotEmpty()) {
             Gap(8)
             Txt(error, Forge.hint.copy(color = Forge.Danger))
         }

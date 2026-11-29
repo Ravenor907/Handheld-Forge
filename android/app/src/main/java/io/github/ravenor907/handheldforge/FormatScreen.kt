@@ -22,9 +22,10 @@ internal class FormatScreen(
 
 /**
  * [zip] is null when no file is picked, else whether the picked file is a zip. [reading]: a picked
- * file is still being read. [driveBytes] is null while the drive's size is unknown.
+ * file is still being read. [driveBytes] is null while the drive's size is unknown. [refused]: this
+ * format can't be made on the drive.
  */
-internal fun formatScreen(format: DriveFormat, zip: Boolean?, reading: Boolean, driveBytes: Long?): FormatScreen {
+internal fun formatScreen(format: DriveFormat, zip: Boolean?, reading: Boolean, driveBytes: Long?, refused: Boolean = false): FormatScreen {
     val job = when {
         zip != null -> FormatJob.FILE
         format == DriveFormat.EXFAT -> FormatJob.PLAIN_EXFAT
@@ -47,6 +48,6 @@ internal fun formatScreen(format: DriveFormat, zip: Boolean?, reading: Boolean, 
         },
         fileRow = true, nameField = zip == false,
         // Only plain exFAT can do without the size: the other jobs write only a drive of the size that was confirmed.
-        eraseOn = !reading && (driveBytes != null || job == FormatJob.PLAIN_EXFAT),
+        eraseOn = !reading && !refused && (driveBytes != null || job == FormatJob.PLAIN_EXFAT),
     )
 }

@@ -225,7 +225,8 @@ class ForgeService : Service() {
     private fun runBios(formatName: String, uri: Uri?, newName: String, stickKey: String, expectedBytes: Long) {
         val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HandheldForge:write")
-        wake.acquire(60 * 60 * 1000L)
+        // As long as an import: a big file on a slow stick takes hours.
+        wake.acquire(4 * 60 * 60 * 1000L)
         var erased = false
         try {
             val stage = { st: Stage, d: Long, t: Long ->
@@ -837,12 +838,20 @@ internal object BiosJob {
                 Fat32.write(dev, p, s.openers, stage, log, cancel, verify)
             }
         }
-        DriveFormat.NTFS -> Ntfs.plan(driveBytes, sector, s.files, SecureRandom().nextLong(), Instant.now()).let { p ->
+        // NTFS and ext4 would only leave a name of their own out, after the erase: refused instead.
+        DriveFormat.NTFS -> s.files.forEach { Ntfs.refuseName(it.first) }.let {
+            Ntfs.plan(driveBytes, sector, s.files, SecureRandom().nextLong(), Instant.now())
+        }.let { p ->
             Planned(p.files.map { it.name }) { dev, stage, log, cancel, verify ->
                 Ntfs.write(dev, p, s.openers, stage, log, cancel, verify)
             }
         }
-        DriveFormat.EXT4 -> Ext4.plan(driveBytes, sector, s.files, UUID.randomUUID(), Instant.now()).let { p ->
+        DriveFormat.EXT4 -> s.files.forEach { (raw, _) ->
+            val name = Fat32.clean(raw)
+            require(!name.equals("lost+found", ignoreCase = true)) { "ext4 keeps the name $name for itself. Give the file another name." }
+        }.let {
+            Ext4.plan(driveBytes, sector, s.files, UUID.randomUUID(), Instant.now())
+        }.let { p ->
             Planned(p.files.map { it.name }) { dev, stage, log, cancel, verify ->
                 Ext4.write(dev, p, s.openers, stage, log, cancel, verify)
             }
@@ -860,6 +869,16 @@ internal object BiosJob {
     ): Look = withSources(open, name, size, cache, { false }) { s, zip ->
         // The drive's sector size isn't known here; the job plans again with the real one.
         Look(zip, driveBytes?.let { d -> plan(format, s, d, 512).names } ?: s.files.map { it.first })
+    }
+
+    /** Why [format] can't be made on a drive of this size at all, file or no file; null when it can, or the size is unknown. */
+    fun refusal(format: DriveFormat, driveBytes: Long?): String? = driveBytes?.let { bytes ->
+        try {
+            plan(format, Fat32.Sources(emptyList(), emptyList()), bytes, 512)
+            null
+        } catch (e: Exception) {
+            e.message ?: "This drive can't be set up."
+        }
     }
 
     /** What a job that stopped or failed left behind. */

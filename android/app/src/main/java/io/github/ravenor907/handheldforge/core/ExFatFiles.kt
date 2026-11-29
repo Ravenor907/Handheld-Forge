@@ -35,7 +35,9 @@ object ExFatFiles {
         var entries = 3L // the label, bitmap and upcase entries
         files.forEachIndexed { i, (raw, size) ->
             val name = clean(raw)
-            if (seen.add(String(CharArray(name.length) { name[it].uppercaseChar() }))) {
+            Ntfs.refuseDeviceName(name)
+            // The same mapping the drive's table gets, so two names it takes for one are one here too.
+            if (seen.add(String(CharArray(name.length) { ExFat.upcase(name[it]) }))) {
                 require(size in 0..driveBytes) { NO_FIT }
                 clusters += layout.clustersFor(size)
                 entries += 2 + (name.length + 14) / 15

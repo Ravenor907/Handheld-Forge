@@ -284,6 +284,9 @@ object ExFat {
 
     private var upcaseCache: ByteArray? = null
 
+    /** What the up-case table maps [c] to. Surrogates and noncharacters stay as themselves. */
+    internal fun upcase(c: Char): Char = if (c.isSurrogate()) c else Character.toUpperCase(c)
+
     /**
      * Up-case table in the spec's compressed form (as Windows and mkfs.exfat write it): runs of
      * characters that map to themselves become 0xFFFF followed by the run length. This keeps the
@@ -295,11 +298,7 @@ object ExFat {
             out.write(v and 0xFF)
             out.write((v ushr 8) and 0xFF)
         }
-        fun map(c: Int): Int {
-            val up = Character.toUpperCase(c.toChar()).code
-            // Surrogates and noncharacters stay as themselves.
-            return if (c in 0xD800..0xDFFF) c else up
-        }
+        fun map(c: Int): Int = upcase(c.toChar()).code
         var c = 0
         while (c < 0x10000) {
             if (map(c) == c) {
