@@ -10,6 +10,7 @@ import hashlib
 import struct
 import zipfile
 import zlib
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -316,11 +317,11 @@ def _stop(cancel) -> None:
         raise Cancelled()
 
 
-def _copy(dev, f: Placed, source, sent, cancel) -> bytes:
-    """Writes one file's data, whole sectors; returns the SHA-256 of what was written."""
-    digest = hashlib.sha256()
-    done = 0
+def _pieces(f: Placed, source, cancel):
+    """One file's data, a chunk at a time, read to its very end. A damaged zip or a file that is
+    no longer the planned size stops with a plain error."""
     changed = f"{f.name} changed size while it was being copied. Start again."
+    done = 0
     try:
         with source() as src:
             while done < f.size:
@@ -332,22 +333,34 @@ def _copy(dev, f: Placed, source, sent, cancel) -> bytes:
                     if not got:
                         raise OSError(changed)
                     piece += got
-                digest.update(piece)
-                piece += bytes(-len(piece) % dev.block_size)
-                dev.write((f.offset + done) // dev.block_size, piece)
                 done += want
-                sent(want)
+                yield piece
             if src.read(1):
                 raise OSError(changed)
     except (zipfile.BadZipFile, zlib.error, EOFError) as e:
         raise OSError("This zip file is damaged. Download it again.") from e
+
+
+def _copy(dev, f: Placed, source, sent, cancel) -> bytes:
+    """Writes one file's data, whole sectors; returns the SHA-256 of what was written."""
+    digest = hashlib.sha256()
+    done = 0
+    with closing(_pieces(f, source, cancel)) as pieces:
+        for piece in pieces:
+            n = len(piece)
+            digest.update(piece)
+            piece += bytes(-n % dev.block_size)
+            dev.write((f.offset + done) // dev.block_size, piece)
+            done += n
+            sent(n)
     return digest.digest()
 
 
 def write(dev, p: Plan, sources, stage=lambda *_: None, log=print, cancel=None,
           verify: bool = True) -> None:
     """Puts the plan on the drive: zeroed areas and tables, then each file, flush, read back.
-    `sources` has one opener per file given to plan(), in that order."""
+    `sources` has one opener per file given to plan(), in that order. Every file is read to its
+    end once before the drive is touched, so a damaged zip can't cost the drive its contents."""
     bs = dev.block_size
     if bs != p.sector or dev.block_count != p.drive_bytes // p.sector or len(sources) != p.inputs:
         raise ValueError("This plan was made for a different drive or list of files.")
@@ -362,6 +375,11 @@ def write(dev, p: Plan, sources, stage=lambda *_: None, log=print, cancel=None,
 
     for name in p.skipped:
         log(f"Left out {name}: another file already has that name")
+    log("Checking the files")
+    for f in p.files:
+        with closing(_pieces(f, sources[f.source], cancel)) as pieces:
+            for _ in pieces:
+                pass
     log(f"Making a {p.partition_bytes / 1e9:.1f} GB FAT32 partition on {dev.name}")
     stage(phase, 0, total)
     for offset, data in p.regions:

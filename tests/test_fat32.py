@@ -327,8 +327,10 @@ class ImageTests(unittest.TestCase):
                 files, sources = fat32.sources_for(src)
                 p = plan(65 * MIB, files=files)
                 src.write_bytes(bytes(1000 + change))
+                before = Path(dev.name).read_bytes()
                 with self.assertRaisesRegex(OSError, "changed size"):
                     fat32.write(dev, p, sources)
+                self.assertEqual(Path(dev.name).read_bytes(), before)
 
     def test_a_damaged_zip_is_a_plain_error(self):
         path = self.dir / "bad.zip"
@@ -337,8 +339,48 @@ class ImageTests(unittest.TestCase):
         raw = bytearray(path.read_bytes())
         raw[35] ^= 0xFF  # the first byte of the packed data
         path.write_bytes(raw)
+        dev = self.disk(mib=65)
+        dev.write(0, b"\xaa" * 512)
+        before = Path(dev.name).read_bytes()
         with self.assertRaisesRegex(OSError, "damaged"):
-            self.make(self.disk(mib=65), path)
+            self.make(dev, path)
+        self.assertEqual(Path(dev.name).read_bytes(), before)  # found before anything was erased
+
+    def test_a_zip_that_lies_about_a_size_leaves_the_drive_alone(self):
+        path = self.dir / "short.zip"
+        with zipfile.ZipFile(path, "w") as z:  # stored, so the bytes sit in the zip as they are
+            z.writestr("a.rom", b"abc" * 1000)
+        files, sources = fat32.sources_for(path)
+        dev = self.disk(mib=65)
+        dev.write(0, b"\xaa" * 512)
+        before = Path(dev.name).read_bytes()
+        p = plan(65 * MIB, files=[("a.rom", 3001)])  # one byte more than the zip really holds
+        with self.assertRaises(OSError):
+            fat32.write(dev, p, sources)
+        self.assertEqual(Path(dev.name).read_bytes(), before)
+
+    def test_zip_names_cannot_leave_the_top_folder(self):
+        path = self.dir / "tricks.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name in ("../up.rom", "/abs.rom", "a\\..\\back.rom", "x/.."):
+                z.writestr(name, name.encode())
+        dev = self.disk(mib=65)
+        p, _ = self.make(dev, path)
+        got = sorted(e.name for e in fat32.read_volume(dev))
+        self.assertEqual(got, ["_", "abs.rom", "back.rom", "up.rom"])
+        self.fsck(dev, p)
+
+    def test_names_that_fill_their_long_name_entries_exactly(self):
+        names = ["a" * 9 + ".rom", "b" * 22 + ".rom", "c" * 35 + ".rom"]  # 13, 26 and 39 characters
+        path = self.dir / "exact.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name in names:
+                z.writestr(name, name.encode())
+        dev = self.disk(mib=65)
+        p, _ = self.make(dev, path)
+        got = [(e.name, e.data) for e in fat32.read_volume(dev)]
+        self.assertEqual(got, [(n, n.encode()) for n in names])
+        self.fsck(dev, p)
 
     def test_cancel(self):
         stop = threading.Event()
