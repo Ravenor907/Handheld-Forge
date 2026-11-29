@@ -1,9 +1,9 @@
 # Handheld Forge hand-off: read this to take over
-**Last updated:** 2026-11-28 23:44.
+**Last updated:** 2026-11-29 04:29.
 **Owner:** Ravenor907. Desktop link: ~/Desktop/Handoffs/Handheld-Forge.md.
 
 ## Where things stand
-Android app and Linux desktop app, version 1.0 (owner, 2026-11-28 23:41: "1.0"; was 0.10.0, the last release on GitHub, 19 Nov). One dot from now on; a test (test_version_has_one_dot_in_both_apps) keeps both apps on one matching one-dot number. Android versionCode 1000 (was 100). Requests 1 and 2 merged into main locally at 23:40 (owner's yes at 23:39 that the S25 looks right); main not pushed. 1.0 not released; no release notes yet (docs/release-notes/0.10.0.md is the last).
+Android app and Linux desktop app, version 1.0 (owner, 2026-11-28 23:41: "1.0"; was 0.10.0, the last release on GitHub, 19 Nov). One dot from now on; a test (test_version_has_one_dot_in_both_apps) keeps both apps on one matching one-dot number. Android versionCode 1000 (was 100). Requests 1 and 2 merged into main (owner's yes at 23:39 that the S25 looks right) and pushed to GitHub at 04:27 (dac429a), after `tools/check.sh` passed on that commit. GitHub's CI and Android runs for it are queued for this PC's runner, but hf-ci@1 is stopped and disabled (found 04:28), so they wait; starting it needs the owner's yes. 1.0 not released; no release notes yet (docs/release-notes/0.10.0.md is the last).
 
 Owner's requests, 2026-11-28:
 1. Battery minimum 30% to 5%: done on the branch (both apps, tests, docs/details.md).
@@ -11,9 +11,10 @@ Owner's requests, 2026-11-28:
 2b. Owner's S25 bugs found in that test (23:15), fixed on `layout-fit` (d5ed36f), review fixes reinstalled on the S25 at 23:32, owner not yet re-tried: with Labs on, a Ventoy drive and the downloads note, the start screen pushed the main button off the bottom (only the drive list scrolled; now everything above the button scrolls); "Copy to drive" wrapped out of its button (labels now one line, shrink to fit); CachyOS's title sat lower than its neighbours (subtitles keep two lines). Review (23:28): problem messages could scroll out of sight (now shown right above the button); a shrunk label never grew back (now re-measured on width or font change). Regression check: `android/ci/layout-check.sh <emulator serial> <apk>` on an emulator at three setups incl. the owner's real S25 settings (1440x3120, density 680, font 0.9). It failed on the old layout (all three bugs) and passes on the fix. AVD `hf-s25` (~/.android/avd, ~/ci/android-sdk, android-34) made for it; start with `~/ci/android-sdk/emulator/emulator -avd hf-s25 -port 5600 -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect`.
 3. "An update button; the app must not need updating to get the latest images": not started.
 
-**START HERE:** ask the owner whether to push main to GitHub (run-checks.sh first). Then request 3 (update button on Android): a short brief and one review first.
+**START HERE:** owner asked at 04:29: may the Handheld Forge runner (hf-ci@1) be started so the queued GitHub runs for dac429a finish? Next questions, one at a time: (a) may this project be added to the shared full-check script and get the pre-push gate (the global hook file's case list, check = tools/check.sh; link the gate into .git/hooks/pre-push); until then `tools/check.sh` on the clean commit is the check before any push to main; (b) the weekly method review is due 2026-11-29: offer it. Then request 3 (update button on Android): a short brief and one review first.
 
 ## Checked
+- `tools/check.sh` (new, 2026-11-29) on dac429a, 04:24-04:27: ruff clean; desktop pytest 287 pass (GUI headless, PySide6 in ~/.cache/handheld-forge/check-venv); catalog links all good; Android assembleDebug and unit tests 244 run, 0 fail (test heap now 2 GB, so the bzip2 memory test no longer runs out).
 - Version 1.0, 23:42: `python3 -B -m unittest tests.test_installer` 24 pass; `:app:assembleDebug` builds, aapt2 reads versionName 1.0, versionCode 1000. Full Android unit tests not re-run for this (only the number changed).
 - layout-fit after review fixes, 23:28-23:31: `:app:assembleDebug` and `:app:testDebugUnitTest` 244 run, 0 fail; layout-check.sh all 24 screen checks pass. Not verified: the owner looking at it on the S25.
 - ventoy-add-busy (fe47143's code), 23:06-23:08: `:app:assembleDebug` builds; `:app:testDebugUnitTest` 244 run, 0 fail (the bzip2 memory test passed this time, so it fails only sometimes). Not verified: a real phone with a real drive.
