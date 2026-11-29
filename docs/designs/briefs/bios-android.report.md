@@ -49,3 +49,38 @@ For README / docs/details.md (Labs tools, phone app):
 
 ## Commit(s)
 6ac94e6e10baa47038c0dc0c7083a8f6d06672d4 (branch bios-android, not pushed)
+
+## Fix round (builder 07:00 to 07:03, commit 68d8051, from bios-android-fix.md)
+
+Before it: verifier PASS on 6ac94e6 (06:57 to 07:00: BiosJobTest 10, Fat32Test 30, whole app 308 run 0 fail) and the reviewer's six findings (06:57 to 06:58); four taken, see the fix brief.
+
+**Ran** (Gradle inside the dev box, 12 workers, build in /tmp/handheld-forge-build/bios-android/, with the flags from builder-rules.md)
+- New tests against empty stand-ins: "13 tests completed, 3 failed", exit 1:
+  - aDriveThatIsNotTheConfirmedSizeIsNeverWritten: "expected java.io.IOException to be thrown, but nothing was thrown"
+  - aFailureAfterTheFirstWriteSaysTheDriveIsUnfinished: sentence expected, got ""
+  - onlySixFileNamesAreListed: expected "... f6 and 1 more", got "... f6, f7"
+  (The "failed write reports erased" part already held before the fix; only the sentence in that test failed.)
+- Full stop assertion before its fix: 1 failed, "No media in the drive[.]" expected, no full stop got, exit 1.
+- Final: :app:assembleDebug + BiosJobTest, Fat32Test, DriveGateTest: exit 0; BiosJobTest 13/0 failures, Fat32Test 30/0, DriveGateTest 4/0, none skipped; app-debug.apk built.
+- bash -n android/ci/layout-check.sh: exit 0, no output.
+- The 10 earlier BiosJobTest tests are unchanged; only their shared run() helper gained the expected size (default: the drive's own size).
+
+**Device proof**
+none
+
+**Not verified**
+- A real drive swapped on a real phone.
+- The layout check itself (not run, no emulator; the coordinator runs it), so the new missing-dump failure has never been triggered.
+- The screens and the service wiring (size passed from the confirm screen through the intent to the job, error and done wording): compiled only, no test reaches them.
+- A swapped drive of exactly the same size is not told apart: the check compares size only, as briefed.
+
+**Changed beyond the brief**
+- Added BiosJob.failure(message, erased): it puts a full stop between the error and the drive sentence, because some drive errors have none and the two would run together.
+- layout-check.sh also deletes the dump file on the emulator, not only the local one; otherwise a failed dump would copy the old screen again. A missing dump marks the run failed and stops scrolling, so the screen settings are still reset at the end.
+- 89 added and 15 removed lines (brief: about 90).
+
+**Docs lines**
+- If the pages describe the BIOS update drive: "It only erases the drive you confirmed; if that drive was swapped, nothing is written." No other change needed.
+
+**Commit(s)**
+- 68d8051e3724f75dd5d88301e7ae1089a79176fc on branch bios-android, on top of 6ac94e6. Not pushed.
