@@ -1397,7 +1397,10 @@ class MainActivity : ComponentActivity() {
         Gap(14)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuietButton("Back", onClick = onBack)
-            if (picked.isEmpty()) {
+            if (info == null && error.isNotEmpty()) {
+                // The drive couldn't be read: read it again here, no unplugging needed.
+                MoltenButton("Try again", enabled = !busy, modifier = Modifier.weight(1f)) { reload++ }
+            } else if (picked.isEmpty()) {
                 MoltenButton("Pick images", enabled = info != null && !busy, modifier = Modifier.weight(1f), onClick = onPick)
             } else {
                 QuietButton("Pick more", enabled = !busy, onClick = onPick)

@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import android.os.Build
 import androidx.core.content.ContextCompat
 import io.github.ravenor907.handheldforge.core.BulkOnly
+import io.github.ravenor907.handheldforge.core.DriveGate
 import io.github.ravenor907.handheldforge.core.ScsiDisk
 import io.github.ravenor907.handheldforge.core.UsbTransport
 import java.io.Closeable
@@ -148,8 +149,15 @@ class OpenStick(
     private val transport: AndroidUsbTransport,
     /** The USB speed the drive is connected at, from its bulk endpoint's packet size. */
     val link: String = "unknown speed",
+    private val pass: DriveGate.Pass,
 ) : Closeable {
-    override fun close() = transport.close()
+    override fun close() {
+        try {
+            transport.close()
+        } finally {
+            pass.close()
+        }
+    }
 }
 
 class UsbSticks(private val context: Context) {
@@ -174,7 +182,8 @@ class UsbSticks(private val context: Context) {
         var size = sizes[d.deviceName]
         if (ok && size == null && probe) {
             try {
-                open(d).use {
+                // Don't wait: if a step is using the drive, look again on the next pass.
+                open(d, waitMs = 0).use {
                     size = it.disk.sizeBytes
                     ventoys[d.deviceName] = io.github.ravenor907.handheldforge.core.VentoyDrive.detect(it.disk) != null
                 }
@@ -207,7 +216,8 @@ class UsbSticks(private val context: Context) {
         return r
     }
 
-    fun open(d: UsbDevice): OpenStick {
+    /** Opens the drive for one step; waits up to [waitMs] if another part of the app is using it. */
+    fun open(d: UsbDevice, waitMs: Long = WAIT_MS): OpenStick {
         val intf = massStorage(d) ?: throw IOException("That device isn't a USB drive")
         var inEp: UsbEndpoint? = null
         var outEp: UsbEndpoint? = null
@@ -217,21 +227,31 @@ class UsbSticks(private val context: Context) {
             if (ep.direction == UsbConstants.USB_DIR_IN) inEp = ep else outEp = ep
         }
         if (inEp == null || outEp == null) throw IOException("The drive has no bulk endpoints")
-        val conn = manager.openDevice(d) ?: throw IOException("Android wouldn't open the drive. Unplug it and try again.")
-        if (!conn.claimInterface(intf, true)) {
-            conn.close()
-            throw IOException("The drive is busy. Eject it in Android's storage settings, then try again.")
-        }
-        val t = AndroidUsbTransport(conn, intf, inEp, outEp)
-        return try {
-            OpenStick(ScsiDisk(BulkOnly(t)).init(), t, linkSpeed(outEp.maxPacketSize))
+        val pass = DriveGate.shared.enter(d.deviceName, waitMs)
+            ?: throw IOException("The app is still busy with the drive. Try again in a moment.")
+        try {
+            val conn = manager.openDevice(d) ?: throw IOException("Android wouldn't open the drive. Unplug it and try again.")
+            if (!conn.claimInterface(intf, true)) {
+                conn.close()
+                throw IOException("The drive is busy. Eject it in Android's storage settings, then try again.")
+            }
+            val t = AndroidUsbTransport(conn, intf, inEp, outEp)
+            return try {
+                OpenStick(ScsiDisk(BulkOnly(t)).init(), t, linkSpeed(outEp.maxPacketSize), pass)
+            } catch (e: Exception) {
+                t.close()
+                throw e
+            }
         } catch (e: Exception) {
-            t.close()
+            pass.close()
             throw e
         }
     }
 
     companion object {
+        /** How long a step waits for another part of the app to finish with the drive (a drive list look takes a second or two). */
+        const val WAIT_MS = 30_000L
+
         /** Bulk packets are 1024 bytes at USB 3 speeds, 512 at USB 2 (480 Mbit/s), 64 at USB 1. */
         fun linkSpeed(maxPacket: Int): String = when {
             maxPacket >= 1024 -> "USB 3 speed"
