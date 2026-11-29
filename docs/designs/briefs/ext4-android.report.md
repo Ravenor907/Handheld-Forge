@@ -67,3 +67,38 @@ none
 
 ## Commit(s)
 - 5476a4e4c0acb2a7eb5ea145f83d100c31dac81f The phone app can write ext4 itself: one partition with optional files in its top folder, checked with e2fsck (not yet wired into Format drive)
+
+## Fix round (coordinator filed 10:35)
+# ext4-android fix round (review of 5476a4e)
+
+## Ran
+Gradle ran in the dev box with the builder-rules options, 12 workers.
+- New tests before the fix: `17 tests completed, 2 failed`, exit 1.
+  - `readBackCatchesNonZeroPadding` (fix 3): "expected WriteException to be thrown, but nothing was thrown". The drive had a non-zero byte in the last block's padding and the read-back passed it.
+  - `groupChecksumIsTheOneDumpe2fsPrints` (fix 2): failed only on its placeholder value (expected 0, got 0x7177). 0x7177 is what `dumpe2fs` printed for group 0 of the cut one-1g partition, with no "EXPECTED" note.
+- Old script on the leading-space image: `FAIL space-64m: leading space.bin has other bytes`, exit 1.
+- Ext4Test with `-Pext4.out` after the fix: exit 0.
+- `ext4-check.sh` on the images, final script, exit 0 (about 12 s):
+  big-4g 1 file, empties-4g 3000, empty-2t 0, empty-64m 0, junk-300m 300, many-1g 300, one-1g 1, sector4k-1g 1, space-64m 2; each "e2fsck clean, features and label right"; `All 9 images passed`.
+- `:app:assembleDebug :app:testDebugUnitTest`: exit 0; 352 tests, 0 failed, 1 skipped (the image test, which needs `-Pext4.out`).
+- `bash -n android/ci/ext4-check.sh`: exit 0. `ruff check --no-cache .`: `All checks passed!`
+
+## Device proof
+none
+
+## Not verified
+- A real drive, a real phone, Linux mounting it read-write.
+- A real drive with 4096-byte sectors (only the image).
+- The full `tools/check.sh` (the coordinator runs it at merge).
+
+## Changed beyond the brief
+- The script learns the sector size from an optional `<name>.sector` file beside each image, not from a command argument, so one run checks the whole folder. It reads the partition's start from the MBR and requires start x sector size = 1 MiB.
+- The script no longer cuts with `dd` (it would read all 2 TB): a short built-in Python step copies only the written parts. It needs `python3` in the dev box (present).
+- Added a second name to the leading-space image (two leading spaces).
+- One command of mine was refused by Claude Code's safety check (it removed a one-off temporary file inside a shell script). Nothing in it ran; I redid the work without making that file.
+
+## Docs lines
+none
+
+## Commit(s)
+cd04370ec7e30de11ede5ae3ccfc9d8b0d121196 on branch ext4-android (not pushed). 76 lines added, 12 removed. Build folder removed.

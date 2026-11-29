@@ -45,3 +45,68 @@ none
 
 ## Commit(s)
 - 62d5854a8191db5cf97c70d45aac08ef225b9444 NTFS writer in Python: an empty drive with files in its top folder, its exact layout written down for the phone, tests and a check with the Linux NTFS tools
+
+## Fix round (coordinator filed 10:35)
+# ntfs-desktop fix round (commit 8acdfd1c3fe2a1fb379279430dd178f40a5bf4cc)
+
+**For the coordinator, two things first:**
+1. **pyproject.toml needs one change (not made, not in my files):** add "ntfs_upcase.bin" to [tool.setuptools.package-data]. Without it an installed app cannot use ntfs.py (tests run from the source tree, so they pass).
+2. **Fix 1's "as mkntfs" is not what this mkntfs does.** Its $MFT bitmap is ff ff 00 07: records 16 to 23 are NOT marked used, and their headers are not in use. I did what the brief says in words (bits 0 to 23 set, 16 to 23 empty and not in use). Not known which chkdsk prefers. To follow mkntfs instead: drop "or n < QUOTA" in plan(), change the one test, the spec line, and regenerate the golden hashes.
+
+## Ran (all on the commit)
+- pytest test_ntfs.py test_fat32.py: "54 passed, 94 subtests passed"
+- ruff check: "All checks passed!"
+- test_ntfs.py images: exit 0
+- ntfs_tools_check.sh on golden1, golden2, golden3, golden4, big, sector4k (4096): each ends "OK ...: N files" (0, 1, 300, 10, 1, 60)
+- Tests first: before the code changes the new tests for the bitmap, $UpCase, reserved names, the log line, the 2 TiB limit and golden placement failed. The $Bad test passed at once.
+- $AttrDef bytes: same SHA-256 as mkntfs (d7de5b1b...).
+
+## Per fix
+1. $MFT bitmap: done (see 2 above).
+2. $BadClus $Bad: **no change needed**: flags 0, no sparse flag, compression unit 0, allocated = data = volume size, initialized 0 are what we already wrote; ntfsinfo shows no difference in record 8. A test now pins it.
+3. $UpCase: mkntfs's table in handheld_forge/ntfs_upcase.bin (zlib, 117,628 bytes); spec has both SHA-256s and how it was obtained. The tools check compares it.
+4. Limit: over 2^41 bytes refused at 512 and 4096.
+5. Reserved names skipped; the log now says why.
+6. Golden: placed and skipped per case, a fourth case with folding names, regenerated once.
+7. Spec: updated, with a "Not proven until Windows" part.
+8. Tools check: all records 0 to 26. ntfsinfo refuses 16 to 23 ("Error loading node", on mkntfs volumes too) because they are not in use, so for those the script expects the refusal and reads FILE, flags and record number itself (the fixup is covered by the Python test). ntfsinfo can exit 0 after an error, so the script now reads its output as well.
+
+## Records 0 to 15 against mkntfs -F -Q (63 MiB partition, ntfsinfo -v field by field; times and sequence numbers of the update array left out)
+| rec | field | ours | mkntfs | why |
+|---|---|---|---|---|
+| 0 | $DATA size and initialized, $FILE_NAME size | 28672 | 27648 | records rounded up to whole clusters (28, not 27) |
+| 0 | $BITMAP allocated | 8192 | 4096 | 2 clusters, as the first brief's layout has it |
+| 1, 2, 6, 11 | none seen in headers and attribute fields | | | |
+| 3, 4, 7, 12-15 | $STANDARD_INFORMATION | 72 bytes with security id | 48 bytes, no id | we use $Secure ids everywhere |
+| 3, 4, 7, 12-15 | $SECURITY_DESCRIPTOR | none | own descriptor in the record | same; **candidate if chkdsk complains** |
+| 5 | $STANDARD_INFORMATION | 72 bytes, id 258, attributes 0x06 | 48 bytes, 0x26 | our own "everyone" access; archive bit not copied |
+| 5 | root security | id 258, Everyone full | non-resident descriptor, 8 entries (Administrators, SYSTEM, Users...) | chosen so any user can use the files |
+| 8 | all | same | same | |
+| 9 | $SDS, $SDH, $SII | 3 descriptors (262500 bytes) | 2 (262396) | the third is id 258 |
+| 10 | $UpCase:$Info | none | 32 bytes | not asked; **candidate if Windows complains** |
+| 12-15 | bytes used | 184 | 288 | follows from the two rows above |
+
+Index entries of records 5 and 11 were not compared field by field (the filter skipped them). $MFTMirr sits right after $MFT (mkntfs: mid-volume); free and allocated cluster counts differ for that reason, the smaller log and the files.
+
+## For the phone port (not in, or easy to miss in, the spec)
+- Copy ntfs_upcase.bin byte for byte.
+- The "without case" duplicate rule upper-cases by code point (Python str.upper, skipped if the result is more than one character). Kotlin's Char-based upper-casing misses pairs outside the BMP, and Unicode versions can differ; the golden folding case covers some of this but has no cased letter outside the BMP.
+- Regions changed (bitmap, $UpCase): all four golden hashes are new.
+
+## Device proof
+none
+
+## Not verified
+Windows opening the drive and running chkdsk; real drives; the installed package (see pyproject above); the whole tools/check.sh.
+
+## Changed beyond the brief
+- write() logs "Windows keeps that name for itself" for reserved names (it would have said another file had the name).
+- Tools check also compares $UpCase's SHA-256 and reads ntfsinfo's output for errors.
+
+## Docs lines
+none (nothing user-visible until Format drive uses it)
+
+## Commit(s)
+8acdfd1c3fe2a1fb379279430dd178f40a5bf4cc
+
+Coordinator, 10:37: followed mkntfs for the bitmap (bits 16 to 23 clear), added ntfs_upcase.bin to pyproject package data, golden hashes regenerated; tests 54 pass, ntfs-3g tool checks pass on all 6 images (commit above).
