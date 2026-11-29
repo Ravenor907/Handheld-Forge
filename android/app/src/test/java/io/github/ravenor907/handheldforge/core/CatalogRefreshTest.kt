@@ -294,6 +294,50 @@ class CatalogRefreshTest {
         assertEquals(listOf("batocera", "systemrescue"), refresh().load().labs.map { it.id })
     }
 
+    @Test
+    fun aKnownSystemCannotLoseItsWarningOrChangeHowItIsWritten() {
+        val warning = Regex("\"warning\": \"[^\"]*\",")
+        // The only warning and "write" in the main list are CachyOS's.
+        for (bad in listOf("", "\"warning\": \"\",", "\"warning\": null,")) {
+            assertFallsBack("cachyos-handheld", renamed.replaceFirst(warning, bad))
+        }
+        assertFallsBack("cachyos-handheld", renamed.edit("\"write\": \"raw\",", "\"write\": \"copy\","))
+        assertFallsBack("cachyos-handheld", renamed.edit("\"write\": \"raw\",", ""))
+        val labs = builtInLabs.edit("\"Batocera\",", "\"Batocera new\",")
+        serve(builtIn, labs.edit("\"raw-gz\"", "\"raw-bz2\""))
+        assertTrue(refresh().fetch())
+        assertEquals(Catalog.parse(builtInLabs), refresh().load().labs)
+    }
+
+    @Test
+    fun aFileNameThatDoesNotBelongDropsTheEntry() {
+        val start = "https://e.example/"
+        val entries = listOf(
+            "up" to "$start..",
+            "hidden" to "$start.hidden",
+            "slash" to "${start}os.iso/",
+            "query" to "${start}os.iso?x=1",
+            "long" to start + "x".repeat(201),
+            "plain" to "${start}My_os-1.0+b.iso",
+            "edge" to start + "x".repeat(200),
+        )
+        serve(adding(entries.joinToString(",") { entry(it.first, it.second) }))
+        assertTrue(refresh().fetch())
+        assertEquals(listOf("plain", "edge") + shipped.map { it.id }, refresh().load().main.map { it.id })
+    }
+
+    @Test
+    fun theBuiltInListsPassTheirOwnChecks() {
+        // A dropped entry would come back as the built-in one, under its old name.
+        fun String.marked() = replace(Regex("\"edition\": \""), "\"edition\": \"new ")
+        serve(builtIn.marked(), builtInLabs.marked())
+        assertTrue(refresh().fetch())
+        val got = refresh().load()
+        for (d in got.main + got.labs) assertTrue(d.id, d.edition.startsWith("new "))
+        assertEquals(shipped.size, got.main.size)
+        assertEquals(Catalog.parse(builtInLabs).size, got.labs.size)
+    }
+
     /** Sends [start], then [drip] a byte every 200 ms for 6 seconds at most. */
     private fun assertCutOff(start: String, drip: String) {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { s ->

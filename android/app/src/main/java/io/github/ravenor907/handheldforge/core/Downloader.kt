@@ -89,6 +89,10 @@ class Downloader(
             log("Couldn't read $page (${e.message ?: "the search took too long"}); using the known build")
             return img
         }
+        if (newest != null && !BUILD.matches(newest)) {
+            log("The build named on $page isn't a plain build name; using the known build")
+            return img
+        }
         if (newest == null || newest <= img.build!!) return img
         val moved = img.at(newest)
         // The build is swapped into the whole address, so a pattern that captures part of the
@@ -100,6 +104,9 @@ class Downloader(
         log("Newest build on $page: $newest")
         return moved
     }
+
+    /** What a build found on a page may hold: it is swapped into the address. */
+    private val BUILD = Regex("[A-Za-z0-9._-]{0,200}")
 
     /** The server an address points at; a different marker for every address that names none. */
     private fun hostOf(url: String): Any = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: Any()

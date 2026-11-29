@@ -282,6 +282,21 @@ class DownloaderTest {
         assertEquals(sum, dl.newestBuild(sum) {})
     }
 
+    @Test
+    fun newestBuildHoldingMoreThanABuildKeepsTheKnownOne() {
+        // The build is swapped into the address, so a "/" in it could change the file name.
+        val old = "https://dl/h/os-260628.iso"
+        val img = ImageSource("Handheld", old, "$old.sha256", null, false, "https://dl/download", """os-([^"]+)\.iso""")
+        for (build in listOf("999999/../x", "999999?x=1", "9".repeat(201))) {
+            files["/download"] = "os-$build.iso".toByteArray()
+            val logs = ArrayList<String>()
+            assertEquals(img, dl.newestBuild(img) { logs.add(it) })
+            assertTrue(logs.single().contains("using the known build"))
+        }
+        files["/download"] = "os-${"9".repeat(200)}.iso".toByteArray()
+        assertEquals("https://dl/h/os-${"9".repeat(200)}.iso", dl.newestBuild(img) {}.isoUrl)
+    }
+
     @Test(timeout = 15_000)
     fun newestBuildGivesUpOnAPatternThatHangsOrRunsOutOfStack() {
         val old = "https://dl/h/os-260628.iso"

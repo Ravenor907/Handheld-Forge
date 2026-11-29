@@ -168,6 +168,13 @@ class CatalogRefresh(
 
     private fun strings(list: List<*>): List<String>? = list.filterIsInstance<String>().takeIf { it.size == list.size }
 
+    /** The ids of the built-in systems written byte for byte; [Distro] has no use for it on a phone. */
+    private val writtenRaw: Set<Any?> by lazy {
+        listOfNotNull(builtInLabs, builtInMain).flatMap { text ->
+            runCatching { (Json.parse(text) as Map<*, *>)["distros"] as List<*> }.getOrDefault(emptyList<Any>())
+        }.filterIsInstance<Map<*, *>>().filter { it["write"] == "raw" }.map { it["id"] }.toSet()
+    }
+
     /** One fetched entry, or null (or an exception) when it must be dropped. */
     private fun entry(raw: Map<*, *>, matchMs: Long): Distro? {
         // First, what could hang the loader or wrap round in it.
@@ -184,7 +191,12 @@ class CatalogRefresh(
         if (steps != null && strings(steps) == null) return null
         val key = d.publicKey
         if (key != null && (!KEY.matches(key) || key !in keys)) return null
+        if (d.images.any { !FILE_NAME.matches(it.isoUrl.substringAfterLast('/')) }) return null
         val old = known[d.id] ?: return d
+        if (d.format != old.format) return null
+        // A compressed disk image is always written byte for byte, whatever "write" says.
+        if (d.format == "iso" && (raw["write"] == "raw") != (d.id in writtenRaw)) return null
+        if (!old.warning.isNullOrEmpty() && d.warning.isNullOrEmpty()) return null
         if (d.minDriveGb < old.minDriveGb) return null
         if (old.images.firstOrNull()?.requireSignature == true) {
             if (d.publicKey != old.publicKey) return null
@@ -228,6 +240,7 @@ class CatalogRefresh(
         private const val MAX_ADDRESS = 2000
         private const val MAX_DRIVE_GB = 4096L
         private val ADDRESSES = listOf("iso_url", "checksum_url", "signature_url", "latest_page")
+        private val FILE_NAME = Regex("[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}")
         private val KEY = Regex("keys/[A-Za-z0-9_-]+\\.pub")
     }
 }
