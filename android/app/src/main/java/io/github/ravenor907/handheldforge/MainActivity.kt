@@ -1059,7 +1059,7 @@ class MainActivity : ComponentActivity() {
         Gap(16)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QuietButton("Go back", onClick = onBack)
-            MoltenButton("Erase and make", enabled = Preflight.canStart(checks), modifier = Modifier.weight(1f), onClick = onErase)
+            MoltenButton("Erase and make", enabled = Preflight.canStart(checks) && stick.sizeBytes != null, modifier = Modifier.weight(1f), onClick = onErase)
         }
     }
 
