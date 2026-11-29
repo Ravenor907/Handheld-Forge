@@ -6,6 +6,7 @@
 # Regression scenarios from the owner's S25, 2026-11-28: with Labs on, a Ventoy drive and the
 # downloads note showing, "Install Ventoy" was pushed off the screen; "Copy to drive" wrapped
 # and spilled out of its button; CachyOS's title sat lower than its neighbours'.
+# The Labs page (labs-tools) is checked as opened and at each step of scrolling to its end.
 #
 # Usage: android/ci/layout-check.sh <emulator serial> <app-debug.apk>
 set -u
@@ -23,26 +24,46 @@ adb -s "$S" shell settings put system font_scale "$3"
 echo "Screen $1, density $2, font $3"
 # demo:main button label
 for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create boot drive" "choose:Create boot drive" \
-            "ventoy:Install Ventoy" "file:Write to drive" "import-one:Copy to drive" "import:Copy 2 to drive"; do
+            "ventoy:Install Ventoy" "file:Write to drive" "import-one:Copy to drive" "import:Copy 2 to drive" \
+            "labs-tools:Choose file"; do
   demo=${pair%%:*}
   label=${pair#*:}
   adb -s "$S" shell am force-stop $PKG
   adb -s "$S" shell am start -W -n $PKG/.MainActivity --es demo "$demo" >/dev/null
+  # The Labs page's BIOS button can start below the fold, so wait for the page itself.
+  want=$label
+  [ "$demo" = labs-tools ] && want=Settings
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
     adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui.xml
-    grep -q "text=\"$label\"" /tmp/hf-ui.xml && break
+    grep -q "text=\"$want\"" /tmp/hf-ui.xml && break
     sleep 1
   done
   size=$1
   dens=$2
-  python3 -I "$CHECK" /tmp/hf-ui.xml "$demo" "$label" "$size" "$dens" || fail=1
+  # The Labs page is scrolled to its end a short step at a time, with a dump after each step.
+  steps=()
+  if [ "$demo" = labs-tools ]; then
+    w=${size%x*}
+    h=${size#*x}
+    last=/tmp/hf-ui.xml
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      adb -s "$S" shell input swipe $((w / 2)) $((h * 65 / 100)) $((w / 2)) $((h * 40 / 100)) 600
+      sleep 1
+      adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
+      adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui-$i.xml
+      cmp -s "$last" /tmp/hf-ui-$i.xml && break
+      last=/tmp/hf-ui-$i.xml
+      steps+=("$last")
+    done
+  fi
+  python3 -I "$CHECK" /tmp/hf-ui.xml "$demo" "$label" "$size" "$dens" "${steps[@]}" || fail=1
 done
 done
 adb -s "$S" shell wm size reset
 adb -s "$S" shell wm density reset
 adb -s "$S" shell settings put system font_scale 1.0
-rm -f /tmp/hf-ui.xml
+rm -f /tmp/hf-ui.xml /tmp/hf-ui-[0-9]*.xml
 adb -s "$S" shell am force-stop $PKG
 [ $fail = 0 ] && echo "Layout check: all screens pass" || echo "Layout check: FAILED"
 exit $fail

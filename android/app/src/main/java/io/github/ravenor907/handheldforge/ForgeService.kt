@@ -19,10 +19,14 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import io.github.ravenor907.handheldforge.core.BlockDevice
 import io.github.ravenor907.handheldforge.core.CancelledException
 import io.github.ravenor907.handheldforge.core.CorruptImageException
 import io.github.ravenor907.handheldforge.core.Distro
 import io.github.ravenor907.handheldforge.core.DriveTest
+import io.github.ravenor907.handheldforge.core.Fat32
+import io.github.ravenor907.handheldforge.core.LogFn
+import io.github.ravenor907.handheldforge.core.StageFn
 import io.github.ravenor907.handheldforge.core.WriteException
 import io.github.ravenor907.handheldforge.core.DownloadException
 import io.github.ravenor907.handheldforge.core.Preflight
@@ -39,6 +43,9 @@ import io.github.ravenor907.handheldforge.core.Stage
 import io.github.ravenor907.handheldforge.usb.UsbSticks
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.time.LocalDateTime
+import kotlin.random.Random
 
 /** Runs download, verify, write and read-back in the foreground so the phone can sleep the screen. */
 class ForgeService : Service() {
@@ -60,6 +67,7 @@ class ForgeService : Service() {
                 distroId == FORMAT_ID || distroId == VENTOY_ID -> runTool(distroId, stickKey, intent.getBooleanExtra(EXTRA_SECURE_BOOT, true))
                 distroId == IMPORT_ID -> runImport(intent.getStringArrayListExtra(EXTRA_URIS).orEmpty().map { Uri.parse(it) }, stickKey)
                 distroId == TEST_ID -> runTest(stickKey)
+                distroId == BIOS_ID && file != null -> runBios(file, intent.getStringExtra(EXTRA_NAME).orEmpty(), stickKey)
                 distroId == CHECK_ID -> runCheck(intent.getStringExtra(EXTRA_CHECK_DISTRO), file, stickKey)
                 file != null -> runFile(file, stickKey)
                 else -> run(distroId, stickKey)
@@ -193,6 +201,59 @@ class ForgeService : Service() {
             Jobs.log("${e.javaClass.simpleName}: ${e.message}")
             Jobs.finish(Outcome.ERROR, e.message ?: e.javaClass.simpleName)
             done("The drive wasn't finished")
+        } finally {
+            if (wake.isHeld) wake.release()
+            worker = null
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+            stopSelf()
+        }
+    }
+
+    /** Labs: a FAT32 drive holding a BIOS file, or everything in the maker's zip, for a board's flash tool. */
+    private fun runBios(uri: Uri, newName: String, stickKey: String) {
+        val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HandheldForge:write")
+        wake.acquire(60 * 60 * 1000L)
+        var erased = false
+        try {
+            val stage = { st: Stage, d: Long, t: Long ->
+                Jobs.progress(st, d, t)
+                maybeNotify(st, d, t)
+            }
+            val (picked, size) = describeFile(this, uri)
+            val sticks = UsbSticks(this)
+            val result = BiosJob.run(
+                { contentResolver.openInputStream(uri) ?: throw IOException("Couldn't open $picked") },
+                newName.ifBlank { picked }, size, cacheDir,
+                { use ->
+                    val device = sticks.device(stickKey) ?: throw IOException("The USB drive was unplugged.")
+                    sticks.open(device).use { s ->
+                        s.disk.onNote = { Jobs.log(it) }
+                        logDrive(s)
+                        use(s.disk)
+                    }
+                },
+                stage, Jobs::log, { Jobs.cancelRequested }, verify = !Labs.skipCheck(this), onErase = { erased = true },
+            )
+            Jobs.finish(
+                Outcome.OK, result.names.joinToString("\n"),
+                if (result.released) setOf(FLAG_BIOS, FLAG_RELEASED) else setOf(FLAG_BIOS),
+            )
+            done("The BIOS drive is ready")
+        } catch (e: CancelledException) {
+            Jobs.finish(
+                Outcome.CANCELLED,
+                listOfNotNull(
+                    Jobs.cancelReason,
+                    if (erased) "The drive is unfinished, so make it again before using it." else "The drive wasn't changed.",
+                ).joinToString(" "),
+                setOf(FLAG_BIOS),
+            )
+            done("Stopped")
+        } catch (e: Exception) {
+            Jobs.log("${e.javaClass.simpleName}: ${e.message}")
+            Jobs.finish(Outcome.ERROR, e.message ?: e.javaClass.simpleName, setOf(FLAG_BIOS))
+            done("The BIOS drive wasn't made")
         } finally {
             if (wake.isHeld) wake.release()
             worker = null
@@ -571,6 +632,25 @@ class ForgeService : Service() {
             ContextCompat.startForegroundService(context, i)
         }
 
+        const val BIOS_ID = "bios-drive"
+        const val BIOS_NAME = "BIOS update drive"
+        const val FLAG_BIOS = "bios"
+        /** The BIOS drive was let go of cleanly, so it can be unplugged. */
+        const val FLAG_RELEASED = "released"
+        const val EXTRA_NAME = "name"
+
+        /** Labs: make a BIOS update drive (erases it). [name] is what a single file is called on it. */
+        fun startBios(context: Context, uri: Uri, name: String, stickKey: String, stickLabel: String) {
+            Jobs.begin(BIOS_NAME, stickLabel, local = true)
+            val i = Intent(context, ForgeService::class.java)
+                .putExtra(EXTRA_DISTRO, BIOS_ID)
+                .putExtra(EXTRA_STICK, stickKey)
+                .putExtra(EXTRA_URI, uri.toString())
+                .putExtra(EXTRA_NAME, name)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            ContextCompat.startForegroundService(context, i)
+        }
+
         const val EXTRA_DISTRO = "distro"
         const val EXTRA_STICK = "stick"
         const val EXTRA_URI = "uri"
@@ -667,6 +747,105 @@ class ForgeService : Service() {
         fun bootMenu(context: Context): List<String> = CatalogStore.lists(context).bootMenu
 
         fun isoDir(context: Context): File = File(context.getExternalFilesDir(null) ?: context.filesDir, "iso")
+    }
+}
+
+/** The BIOS update drive job, apart from Android so it can be tested with a file as the drive. */
+internal object BiosJob {
+    /** [released]: the drive was closed cleanly after writing, so it's safe to unplug. */
+    class Done(val names: List<String>, val released: Boolean)
+
+    /** What the confirm screen shows about the picked file. */
+    class Look(val zip: Boolean, val names: List<String>)
+
+    /**
+     * The picked file as the writer wants it. A zip (known by its content) is first copied into
+     * [cache], read from there and deleted when [block] ends, however it ends.
+     */
+    private fun <T> withSources(
+        open: () -> InputStream,
+        name: String,
+        size: Long,
+        cache: File,
+        cancel: () -> Boolean,
+        block: (Fat32.Sources, Boolean) -> T,
+    ): T {
+        val head = ByteArray(4)
+        open().use { input ->
+            var n = 0
+            while (n < head.size) {
+                val r = input.read(head, n, head.size - n)
+                if (r < 0) break
+                n += r
+            }
+        }
+        if (!head.contentEquals(byteArrayOf(0x50, 0x4B, 3, 4))) {
+            if (size < 0) throw IOException("Couldn't read the size of $name. Copy it to the phone's storage and try again.")
+            return block(Fat32.Sources(listOf(name to size), listOf(open)), false)
+        }
+        val copy = File.createTempFile("bios", ".zip", cache)
+        try {
+            open().use { input ->
+                copy.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        if (cancel()) throw CancelledException()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            return block(Fat32.sourcesFor(copy), true)
+        } finally {
+            copy.delete()
+        }
+    }
+
+    private fun plan(sources: Fat32.Sources, driveBytes: Long, sector: Int) =
+        Fat32.plan(driveBytes, sector, sources.files, Random.nextInt(), Random.nextInt(), LocalDateTime.now())
+
+    /** Before asking to erase: what would go on the drive. A file that can't be used or doesn't fit is refused. */
+    fun look(open: () -> InputStream, name: String, size: Long, cache: File, driveBytes: Long?): Look =
+        withSources(open, name, size, cache, { false }) { s, zip ->
+            // The drive's sector size isn't known here; the job plans again with the real one.
+            Look(zip, driveBytes?.let { d -> plan(s, d, 512).files.map { it.name } } ?: s.files.map { it.first })
+        }
+
+    /** Makes the drive. [withDrive] opens it, runs what it's given and lets the drive go again. */
+    fun run(
+        open: () -> InputStream,
+        name: String,
+        size: Long,
+        cache: File,
+        withDrive: ((BlockDevice) -> Unit) -> Unit,
+        stage: StageFn,
+        log: LogFn,
+        cancel: () -> Boolean,
+        verify: Boolean,
+        /** Called as the drive is about to change. */
+        onErase: () -> Unit = {},
+    ): Done = withSources(open, name, size, cache, cancel) { s, _ ->
+        var names: List<String>? = null
+        var released = true
+        try {
+            withDrive { dev ->
+                val p = plan(s, dev.sizeBytes, dev.blockSize)
+                val watched = object : BlockDevice by dev {
+                    override fun write(lba: Long, blocks: Int, buf: ByteArray, offset: Int) {
+                        onErase()
+                        dev.write(lba, blocks, buf, offset)
+                    }
+                }
+                Fat32.write(watched, p, s.openers, stage, log, cancel, verify)
+                names = p.files.map { it.name }
+            }
+        } catch (e: Exception) {
+            if (names == null) throw e
+            log("The drive wasn't let go of cleanly: ${e.message}")
+            released = false
+        }
+        Done(checkNotNull(names), released)
     }
 }
 

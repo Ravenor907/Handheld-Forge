@@ -2,6 +2,7 @@ package io.github.ravenor907.handheldforge
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
@@ -31,6 +33,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.animation.core.animateFloatAsState
@@ -130,6 +134,17 @@ private fun ventoySteps(secureBoot: Boolean) = listOf(
 /** A file picked to add to a Ventoy drive. */
 private data class Picked(val uri: String, val name: String, val size: Long, val kind: ImageKind)
 
+/** A file picked for a BIOS update drive, already checked against the drive it was picked for. */
+private data class BiosPick(val stick: String, val uri: String, val file: String, val zip: Boolean, val names: List<String>)
+
+/** Android's file picker, opened in Downloads where Android allows it. */
+private class PickFromDownloads : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent = super.createIntent(context, input).putExtra(
+        DocumentsContract.EXTRA_INITIAL_URI,
+        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"),
+    )
+}
+
 /** What's on a Ventoy drive, read when its screen opens. */
 private data class VentoyInfo(
     val version: String?,
@@ -195,7 +210,7 @@ class MainActivity : ComponentActivity() {
         bootMenu = ForgeService.bootMenu(this)
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val demo = if (debuggable) intent.getStringExtra("demo") else null
-        labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "done-test", "crowded")
+        labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "confirm-bios", "done-test", "crowded")
         if (demo != null) startDemo(demo, catalog) else {
             Storage.cleanOnStart(this)
             CatalogStore.refreshInBackground(this)
@@ -323,6 +338,13 @@ class MainActivity : ComponentActivity() {
                 ),
                 lines,
             )
+            "done-bios" -> Jobs.demo(
+                JobState.Finished(
+                    Outcome.OK, "MSI.ROM", ForgeService.BIOS_NAME, "SanDisk Ultra Fit",
+                    setOf(ForgeService.FLAG_BIOS, ForgeService.FLAG_RELEASED),
+                ),
+                lines,
+            )
             "done-cachyos" -> Jobs.demo(
                 JobState.Finished(Outcome.OK, "", catalog.first { it.id == CACHY }.name, "SanDisk Ultra Fit"), lines,
             )
@@ -356,7 +378,7 @@ class MainActivity : ComponentActivity() {
         var hint by remember { mutableStateOf("") }
         val scope = rememberCoroutineScope()
         var importing by rememberSaveable { mutableStateOf(demo == "import" || demo == "import-one") }
-        var labsTools by rememberSaveable { mutableStateOf(demo == "labs-tools") }
+        var labsTools by rememberSaveable { mutableStateOf(demo == "labs-tools" || demo == "confirm-bios") }
         var secureBoot by rememberSaveable { mutableStateOf(true) }
         var picked by remember {
             mutableStateOf(
@@ -426,6 +448,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Labs' BIOS update drive: the file picked for it, or why it can't be used.
+        var bios by remember {
+            mutableStateOf(
+                if (demo == "confirm-bios") BiosPick("demo1", "content://demo/bios", "E7D25AMS.1C0", false, listOf("E7D25AMS.1C0")) else null,
+            )
+        }
+        var biosName by rememberSaveable { mutableStateOf(bios?.file ?: "") }
+        var biosError by remember { mutableStateOf("") }
+        var biosReading by remember { mutableStateOf(false) }
         var list by remember { mutableStateOf(if (demo != null && demo != "empty") demoSticks else emptyList()) }
         // Sticks Android has already been asked about this session, so it asks once per stick, not in a loop.
         val asked = remember { mutableSetOf<String>() }
@@ -504,6 +535,41 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = confirming && job is JobState.Idle) { confirming = false }
         BackHandler(enabled = importing && !confirming && job is JobState.Idle) { importing = false }
         BackHandler(enabled = labsTools && job is JobState.Idle) { labsTools = false }
+        BackHandler(enabled = labsTools && bios != null && bios?.stick == stick?.key && job is JobState.Idle) { bios = null }
+        // Leaving Labs forgets the picked file and why the last one couldn't be used.
+        LaunchedEffect(labsTools) {
+            if (!labsTools) {
+                bios = null
+                biosError = ""
+            }
+        }
+        val pickBios = rememberLauncherForActivityResult(PickFromDownloads()) { uri ->
+            val s = stick
+            if (uri == null || s == null) return@rememberLauncherForActivityResult
+            biosError = ""
+            biosReading = true
+            scope.launch {
+                try {
+                    val picked = withContext(Dispatchers.IO) {
+                        val (name, size) = ForgeService.describeFile(this@MainActivity, uri)
+                        val look = BiosJob.look(
+                            { contentResolver.openInputStream(uri) ?: throw java.io.IOException("Couldn't open $name") },
+                            name, size, cacheDir, s.sizeBytes,
+                        )
+                        BiosPick(s.key, uri.toString(), name, look.zip, look.names)
+                    }
+                    // Not if the person has left Labs in the meantime.
+                    if (labsTools && Jobs.state.value is JobState.Idle) {
+                        bios = picked
+                        biosName = picked.file
+                    }
+                } catch (e: Exception) {
+                    biosError = e.message ?: "Couldn't read that file"
+                } finally {
+                    biosReading = false
+                }
+            }
+        }
 
         Box(Modifier.fillMaxSize().background(Forge.Slate).safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
             Column(Modifier.fillMaxSize()) {
@@ -533,6 +599,7 @@ class MainActivity : ComponentActivity() {
                             confirming = false
                             importing = false
                             if (ForgeService.FLAG_IMPORT in j.flags && j.outcome == Outcome.OK) picked = emptyList()
+                            bios = null
                         },
                         onImport = {
                             Jobs.reset()
@@ -548,8 +615,23 @@ class MainActivity : ComponentActivity() {
                             tool != null -> null
                             else -> distro?.takeIf { it.enabled }?.name
                         }
-                        LabsTools(
-                            stick, checkName, demo,
+                        val pick = bios?.takeIf { stick != null && stick.hasPermission && it.stick == stick.key }
+                        if (pick != null && stick != null) {
+                            BiosConfirm(pick, stick, biosName, onName = { biosName = it }, onBack = { bios = null }) {
+                                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                                        this@MainActivity, Manifest.permission.POST_NOTIFICATIONS,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                bios = null
+                                ForgeService.startBios(
+                                    this@MainActivity, Uri.parse(pick.uri), if (pick.zip) "" else biosName.trim(), stick.key, stick.label,
+                                )
+                            }
+                        } else LabsTools(
+                            stick, checkName, demo, biosError, biosReading,
+                            onBios = { pickBios.launch(ForgeService.PICK_TYPES) },
                             onTest = { s -> ForgeService.startTest(this@MainActivity, s.key, s.label) },
                             onCheck = { s ->
                                 ForgeService.startCheck(
@@ -854,8 +936,10 @@ class MainActivity : ComponentActivity() {
         // While the stop question is showing, back just dismisses it.
         BackHandler(enabled = askStop) { askStop = false }
 
+        val makingBios = j.distro == ForgeService.BIOS_NAME
         Txt(
             when {
+                makingBios -> "Making a BIOS drive on ${j.drive}"
                 j.distro == FORMAT.name -> "Formatting ${j.drive}"
                 j.distro == VENTOY.name -> "Installing Ventoy on ${j.drive}"
                 j.local -> "Writing ${j.distro} to ${j.drive}"
@@ -878,7 +962,7 @@ class MainActivity : ComponentActivity() {
         HeatBar(overall, active = true)
         Gap(12)
         val (headline, detail) = Progress.describe(j.stage, j.done, j.total, now - j.stageStartMs, j.distro, j.timeLeft, j.local)
-        Txt(headline, Forge.status)
+        Txt(if (makingBios) headline.replace("Writing to the drive", "Copying the BIOS files to the drive") else headline, Forge.status)
         Gap(4)
         Txt(detail, Forge.hint)
         log.lastOrNull()?.let {
@@ -893,7 +977,9 @@ class MainActivity : ComponentActivity() {
         if (askStop && !j.stopping) {
             // Stopping mid-write leaves the drive unbootable, so make it a deliberate second tap.
             Banner(
-                if (j.stage >= Stage.WRITE) {
+                if (makingBios) {
+                    "Stop now? A partly made drive can't be used until you make it again."
+                } else if (j.stage >= Stage.WRITE) {
                     "Stop now? The drive is only partly written and won't boot until you create it again."
                 } else {
                     "Stop now? The download pauses and picks up where it left off next time."
@@ -917,12 +1003,76 @@ class MainActivity : ComponentActivity() {
         if (showLog) LogBox(log)
     }
 
+    /** Labs: the erase warning for a BIOS update drive, and what a single file is called on it. */
+    @Composable
+    private fun ColumnScope.BiosConfirm(
+        pick: BiosPick,
+        stick: Stick,
+        name: String,
+        onName: (String) -> Unit,
+        onBack: () -> Unit,
+        onErase: () -> Unit,
+    ) {
+        val resumed by resumeTick.collectAsState()
+        var phone by remember { mutableStateOf(phoneState()) }
+        LaunchedEffect(resumed) {
+            while (true) {
+                phone = phoneState()
+                delay(2000)
+            }
+        }
+        val checks = Preflight.checks(phone, download = false)
+        Txt("Erase this drive?", Forge.title)
+        Gap(16)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            val more = if (pick.names.size > 6) " and ${pick.names.size - 6} more" else ""
+            Txt(
+                "Everything on it will be erased. It gets one FAT32 partition of just under 32 GB at most (any space beyond " +
+                    "that is left unformatted) with " +
+                    if (pick.zip) "these files from ${pick.file}: ${pick.names.take(6).joinToString(", ")}$more." else "${pick.file} on it.",
+                Forge.hint,
+            )
+            Gap(14)
+            Tile(stick.label, stick.sizeBytes?.let { gb(it) } ?: "", selected = true, usb = true, modifier = Modifier.fillMaxWidth())
+            if (!pick.zip) {
+                Gap(16)
+                Txt("Name on the drive", Forge.brand)
+                Gap(8)
+                BasicTextField(
+                    name, onName,
+                    Modifier.fillMaxWidth().background(Forge.Iron, RoundedCornerShape(14.dp)).padding(16.dp),
+                    textStyle = TextStyle(color = Forge.Bone, fontSize = 16.sp),
+                    singleLine = true,
+                    cursorBrush = SolidColor(Forge.MoltenA),
+                    decorationBox = { field ->
+                        if (name.isEmpty()) Txt(pick.file, Forge.hint.copy(fontSize = 16.sp), maxLines = 1)
+                        field()
+                    },
+                )
+                Gap(8)
+                Txt("A BIOS flash button needs the exact name the board's manual gives.", Forge.hint)
+            }
+            checks.filter { !it.ok }.forEach { c ->
+                Gap(14)
+                CheckRow(c.title, c.detail, c.ok, c.required, onClick = c.fix?.let { f -> { fix(f) } })
+            }
+        }
+        Gap(16)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            QuietButton("Go back", onClick = onBack)
+            MoltenButton("Erase and make", enabled = Preflight.canStart(checks), modifier = Modifier.weight(1f), onClick = onErase)
+        }
+    }
+
     /** Labs: experimental settings and drive tools. */
     @Composable
     private fun ColumnScope.LabsTools(
         stick: Stick?,
         checkName: String?,
         demo: String?,
+        biosError: String,
+        biosReading: Boolean,
+        onBios: () -> Unit,
         onTest: (Stick) -> Unit,
         onCheck: (Stick) -> Unit,
         onBack: () -> Unit,
@@ -981,6 +1131,15 @@ class MainActivity : ComponentActivity() {
                 action = "Check",
                 enabled = usable != null && checkName != null,
             ) { usable?.let(onCheck) }
+            Gap(10)
+            ToolCard(
+                ForgeService.BIOS_NAME,
+                "Puts a BIOS file, or the maker's zip, on a drive for your board's flash tool. Erases ${usable?.label ?: "the drive"}.",
+                warn = if (biosReading) "Reading the file..." else biosError.ifEmpty { null },
+                action = "Choose file",
+                enabled = usable != null && !biosReading,
+                onAction = onBios,
+            )
             if (usable == null) {
                 Gap(10)
                 Txt(if (stick == null) "Plug in a USB drive to use the tools." else "Allow access to the drive on the main screen first.", Forge.hint)
@@ -1114,10 +1273,11 @@ class MainActivity : ComponentActivity() {
         val imported = ForgeService.FLAG_IMPORT in j.flags
         val tested = ForgeService.FLAG_TEST in j.flags
         val checked = ForgeService.FLAG_CHECK in j.flags
+        val bios = ForgeService.FLAG_BIOS in j.flags
         val ventoy = distro?.id == ForgeService.VENTOY_ID
         val ok = j.outcome == Outcome.OK
         val steps = when {
-            !ok || imported || tested || checked -> emptyList()
+            !ok || imported || tested || checked || bios -> emptyList()
             ventoy -> ventoySteps(ForgeService.FLAG_SB_OFF !in j.flags)
             else -> distro?.installSteps.orEmpty()
         }
@@ -1134,6 +1294,7 @@ class MainActivity : ComponentActivity() {
             Txt(
                 when (j.outcome) {
                     Outcome.OK -> when {
+                        bios -> "The BIOS drive is ready"
                         tested && ForgeService.FLAG_TEST_BAD in j.flags -> "This drive failed the test"
                         tested -> "Drive test results"
                         checked -> "The drive matches"
@@ -1144,6 +1305,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Outcome.CANCELLED -> "Stopped"
                     Outcome.ERROR -> when {
+                        bios -> "The BIOS drive wasn't made"
                         imported -> "The images weren't all added"
                         tested -> "The test didn't finish"
                         checked -> "The drive doesn't match"
@@ -1155,6 +1317,12 @@ class MainActivity : ComponentActivity() {
             Gap(8)
             Txt(
                 when {
+                    ok && bios -> "${j.drive} now holds ${j.message.lines().joinToString(", ")}. " +
+                        if (ForgeService.FLAG_RELEASED in j.flags) {
+                            "It's safe to unplug."
+                        } else {
+                            "Eject it in Android's storage settings before you unplug it."
+                        }
                     ok && tested -> "${j.drive}, measured. It's been formatted again, so it's ready to use:"
                     ok && checked -> j.message
                     ok && imported -> "These are on ${j.drive} and will show in Ventoy's menu:"
@@ -1171,7 +1339,11 @@ class MainActivity : ComponentActivity() {
                 },
                 Forge.hint,
             )
-            if (ok && !imported && !tested && !checked && !ventoy && j.message.isNotBlank()) {
+            if (ok && bios) {
+                Gap(12)
+                Txt("A BIOS flash button needs the exact name the board's manual gives (for example MSI.ROM or GIGABYTE.bin).", Forge.hint)
+            }
+            if (ok && !imported && !tested && !checked && !bios && !ventoy && j.message.isNotBlank()) {
                 Gap(10)
                 j.message.lines().filter { it.isNotBlank() }.forEach { Txt(it, Forge.hint.copy(fontSize = 13.sp, lineHeight = 18.sp)) }
             }
@@ -1211,7 +1383,7 @@ class MainActivity : ComponentActivity() {
                 MoltenButton(if (imported) "Add more" else "Add images", modifier = Modifier.weight(1f), onClick = onImport)
             } else if (imported) {
                 MoltenButton("Back to the drive", modifier = Modifier.weight(1f), onClick = onImport)
-            } else if (tested || checked) {
+            } else if (tested || checked || (bios && ok)) {
                 MoltenButton("Done", modifier = Modifier.weight(1f), onClick = onAgain)
             } else {
                 MoltenButton(
