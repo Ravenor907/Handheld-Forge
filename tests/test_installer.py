@@ -259,6 +259,18 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue(installer.is_newer("0.10.0", "0.9.9"))
         self.assertFalse(installer.is_newer("0.4.0", "0.4.0"))
         self.assertFalse(installer.is_newer(None, "0.4.0"))
+        self.assertTrue(installer.is_newer("1.0", "0.10.0"))
+        self.assertTrue(installer.is_newer("1.1", "1.0"))
+
+    def test_version_has_one_dot_in_both_apps(self):
+        # Owner's rule: versions have one dot (1.0, 1.1). Desktop and Android must match.
+        import re
+        from handheld_forge import __version__
+        self.assertRegex(__version__, r"^\d+\.\d+$")
+        gradle = (Path(__file__).resolve().parent.parent / "android/app/build.gradle.kts").read_text()
+        m = re.search(r'versionName = "([^"]+)"', gradle)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), __version__)
 
     def test_update_reinstalls_and_refreshes_menu(self):
         calls = []
