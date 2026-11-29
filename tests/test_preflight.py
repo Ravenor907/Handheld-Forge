@@ -15,10 +15,10 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(can_start(items, acknowledged=True))
 
     def test_low_battery_blocks_unless_charging(self):
-        low = MachineState(12, False, True, True)
+        low = MachineState(4, False, True, True)
         self.assertFalse(can_start(checks(low), True))
-        self.assertTrue(can_start(checks(MachineState(12, True, True, True)), True))
-        self.assertTrue(can_start(checks(MachineState(30, False, True, True)), True))
+        self.assertTrue(can_start(checks(MachineState(4, True, True, True)), True))
+        self.assertTrue(can_start(checks(MachineState(5, False, True, True)), True))
 
     def test_desktop_without_battery_is_fine(self):
         items = checks(MachineState(None, False, True, True))

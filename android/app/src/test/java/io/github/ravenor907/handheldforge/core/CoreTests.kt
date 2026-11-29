@@ -557,8 +557,8 @@ class PreflightTest {
 
     @Test
     fun lowBatteryBlocksUnlessCharging() {
-        assertFalse(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = 12)), true))
-        assertTrue(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = 12, charging = true)), true))
+        assertFalse(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = 4)), true))
+        assertTrue(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = 4, charging = true)), true))
         assertTrue(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = Preflight.MIN_BATTERY)), true))
         // A phone that doesn't report its battery isn't locked out.
         assertTrue(Preflight.canStart(Preflight.checks(good.copy(batteryPercent = null)), true))

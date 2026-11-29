@@ -12,7 +12,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-MIN_BATTERY = 30
+MIN_BATTERY = 5
 POWER_SUPPLY = Path("/sys/class/power_supply")
 
 

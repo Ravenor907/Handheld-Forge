@@ -136,7 +136,7 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertTrue(w.erase_btn.isEnabled())
             shot(w, "4-confirm")
             # A low battery blocks it again, even with the tick.
-            gui.read_state.return_value = MachineState(12, False, True, True)
+            gui.read_state.return_value = MachineState(4, False, True, True)
             w._refresh_checks()
             self.assertFalse(w.erase_btn.isEnabled())
             self.assertIn("Plug in the charger", w.check_labels[0].text())

@@ -21,7 +21,7 @@ data class Check(val ok: Boolean, val required: Boolean, val title: String, val 
  * so it should only start when it's likely to finish.
  */
 object Preflight {
-    const val MIN_BATTERY = 30
+    const val MIN_BATTERY = 5
 
     fun checks(p: PhoneState, download: Boolean = true): List<Check> = listOfNotNull(
         Check(
