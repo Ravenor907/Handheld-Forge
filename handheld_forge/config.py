@@ -8,19 +8,29 @@ from __future__ import annotations
 import functools
 import json
 import re
+import signal
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from .store import INDEX
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 CATALOG_PATH = PACKAGE_DIR / "distros.json"
 LABS_PATH = PACKAGE_DIR / "labs.json"  # shared with the Android app; shown once Labs is on
 
 # A fetched list brings its own patterns, and Python can't stop a match that never finishes, so any
-# pattern the built-in lists don't have runs in a helper process that is stopped at this limit.
+# pattern the built-in lists don't have runs in a helper process that is stopped at this limit. So
+# does every match on a publisher's page. The helper's own alarm ends it a moment later, should the
+# app be gone by then.
 MATCH_TIMEOUT = 2.0
-_MATCHER = """import json, re, sys
+_MATCHER = """import signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.setitimer(signal.ITIMER_REAL, float(sys.argv[1]))
+import json, re
 pattern, text, newest = json.load(sys.stdin)
 found = (m.group(1) for m in re.finditer(pattern, text))
 print(json.dumps(max(found, default=None) if newest else next(found, None)))
@@ -28,6 +38,10 @@ print(json.dumps(max(found, default=None) if newest else next(found, None)))
 
 
 class MatchError(ValueError):
+    pass
+
+
+class MatchTimeout(MatchError):
     pass
 
 
@@ -39,23 +53,48 @@ def built_in_patterns() -> frozenset[str]:
                      for img in d.get("images", []))
 
 
-def match_build(pattern: str, text: str, newest: bool = False) -> str | None:
-    """The pattern's first group in the text (or the highest of them all). MatchError when a pattern
-    from outside the app is broken or doesn't finish in time."""
-    if pattern in built_in_patterns():
-        found = (m.group(1) for m in re.finditer(pattern, text))
-        return max(found, default=None) if newest else next(found, None)
+def start_helper(limit: float) -> subprocess.Popen:
+    """The one place a matching process is started."""
+    return subprocess.Popen([sys.executable, "-I", "-S", "-c", _MATCHER, str(limit + 0.5)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def match_build(pattern: str, text: str, newest: bool = False, timeout: float | None = None,
+                running: set | None = None, stop: threading.Event | None = None) -> str | None:
+    """The pattern's first group in the text (or, with newest, the highest of them all, on a page
+    that isn't ours). MatchError when it's broken, MatchTimeout when it doesn't finish in time. The
+    helper is in `running` while it works, for another thread to kill after setting `stop`."""
+    if not newest and pattern in built_in_patterns():
+        return next((m.group(1) for m in re.finditer(pattern, text)), None)
+    limit = MATCH_TIMEOUT if timeout is None else timeout
     try:
-        r = subprocess.run([sys.executable, "-I", "-S", "-c", _MATCHER], capture_output=True, check=True,
-                           input=json.dumps([pattern, text, newest]).encode(), timeout=MATCH_TIMEOUT)
-        return json.loads(r.stdout)
-    except (subprocess.SubprocessError, OSError, ValueError) as e:
-        raise MatchError(f"the pattern {pattern!r} couldn't be matched ({type(e).__name__})") from e
+        with start_helper(limit) as proc:
+            try:
+                if running is not None:
+                    running.add(proc)
+                if stop is not None and stop.is_set():
+                    proc.kill()
+                out = proc.communicate(json.dumps([pattern, text, newest]).encode(), timeout=limit)[0]
+            finally:
+                proc.kill()
+                if running is not None:
+                    running.discard(proc)
+        if proc.returncode == -signal.SIGALRM:
+            raise MatchTimeout(f"the pattern {pattern!r} didn't finish in time")
+        if proc.returncode:
+            raise MatchError(f"the pattern {pattern!r} couldn't be matched")
+        return json.loads(out)
+    except subprocess.TimeoutExpired as e:
+        raise MatchTimeout(f"the pattern {pattern!r} didn't finish in time") from e
+    except OSError as e:
+        raise MatchError(f"the pattern {pattern!r} couldn't be matched ({e})") from e
 
 
-@functools.lru_cache(maxsize=256)
-def own_build(pattern: str, url: str) -> str | None:
-    return match_build(pattern, url)
+def safe_file_name(url: str) -> bool:
+    """Whether the address ends in a name that can be saved as it is: nothing hidden, nothing that
+    walks out of the folder, and not the image store's own index."""
+    name = url.rsplit("/", 1)[-1]
+    return bool(re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,199}", name)) and name.lower() != INDEX
 
 
 def host_of(url: str) -> str | None:
@@ -77,6 +116,8 @@ class ImageSource:
     # the newest build found on the page can replace the known one in the URLs.
     latest_page: str | None = None
     latest_pattern: str | None = None
+    # What a fetched pattern found in iso_url when the list was checked, so it is never matched again.
+    found: str | None = field(default=None, compare=False)
 
     @property
     def filename(self) -> str:
@@ -85,7 +126,8 @@ class ImageSource:
     @property
     def build(self) -> str | None:
         try:
-            return own_build(self.latest_pattern, self.iso_url) if self.latest_pattern else None
+            return self.found or (
+                match_build(self.latest_pattern, self.iso_url) if self.latest_pattern else None)
         except (MatchError, re.error, IndexError):
             return None
 
@@ -93,7 +135,8 @@ class ImageSource:
         """The same source pointed at another build."""
         known = self.build
         swap = lambda u: u.replace(known, build) if u else u  # noqa: E731
-        return replace(self, iso_url=swap(self.iso_url), checksum_url=swap(self.checksum_url))
+        return replace(self, iso_url=swap(self.iso_url), checksum_url=swap(self.checksum_url),
+                       found=build if self.found else None)
 
 
 @dataclass(frozen=True)
@@ -139,7 +182,8 @@ def load_catalog(path: Path = CATALOG_PATH) -> list[Distro]:
     return distros
 
 
-def parse_entry(raw: dict) -> Distro:
+def parse_entry(raw: dict, find: Callable[[str, str], str | None] | None = None) -> Distro:
+    """`find(pattern, url)` stands in for the matching of each image's own build."""
     images = [
         ImageSource(
             label=img["label"],
@@ -155,7 +199,11 @@ def parse_entry(raw: dict) -> Distro:
     for img in images:
         if bool(img.latest_page) != bool(img.latest_pattern):
             raise CatalogError(f"{raw['id']}: latest_page and latest_pattern go together")
-        if img.latest_pattern and not img.build:
+    if find:
+        images = [replace(i, found=find(i.latest_pattern, i.iso_url)) if i.latest_pattern else i
+                  for i in images]
+    for img in images:
+        if img.latest_pattern and not (img.found if find else img.build):
             raise CatalogError(f"{raw['id']}: latest_pattern doesn't match its own iso_url")
         for url in (img.iso_url, img.checksum_url, img.signature_url, img.latest_page):
             if url is not None and not url.startswith("https://"):

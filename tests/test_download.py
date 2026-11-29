@@ -143,6 +143,21 @@ class DownloadTests(unittest.TestCase):
         img = download.prepare_iso(self.distro("live.iso"), log=lambda m: None)
         self.assertEqual(img.path.read_bytes(), data)
 
+    def test_a_found_build_with_odd_characters_is_ignored(self):
+        img = ImageSource("a", "https://a.example/os-1.iso", "https://a.example/os-1.sha", None, False,
+                          "https://a.example/", r"os-(\S+?)\.iso")
+        for build in ("2/../3", "2?x", "2%2f", "9" * 201):
+            logs = []
+            with mock.patch.object(download, "fetch_text", return_value=f"os-{build}.iso"):
+                self.assertEqual(img, download.newest_build(img, logs.append), build)
+            self.assertEqual(1, len(logs), logs)
+
+    def test_a_found_build_never_names_the_stores_index(self):
+        img = ImageSource("a", "https://a.example/images.aaa", None, None, False,
+                          "https://a.example/", r"images\.([a-z]+)")
+        with mock.patch.object(download, "fetch_text", return_value="images.txt"):
+            self.assertEqual(img, download.newest_build(img, lambda m: None))
+
     def test_newest_build_from_the_publishers_page(self):
         """CachyOS names each build by date: the download page's newest link wins, and the catalog's
         own build is used when the page is unreadable or names a build that isn't there."""

@@ -7,6 +7,7 @@ sized for a 7 inch handheld screen, usable by touch, mouse, keyboard or D-pad.
 
 from __future__ import annotations
 
+import html
 import subprocess
 import sys
 import threading
@@ -120,10 +121,16 @@ RAW_STEPS = ["Download", "Verify", "Prepare", "Write", "Check"]
 
 def label(text: str = "", role: str | None = None) -> QLabel:
     lab = QLabel(text)
+    lab.setTextFormat(Qt.PlainText)  # names and warnings from a fetched list are never markup
     if role:
         lab.setProperty("role", role)
     lab.setWordWrap(True)
     return lab
+
+
+def plain_tip(text: str) -> str:
+    """A tooltip that shows the text as written; Qt would read markup in it otherwise."""
+    return f"<qt>{html.escape(text, quote=False)}</qt>" if text else ""
 
 
 def guide_html(steps: list[str], boot_menu: list[str], ventoy: bool = False) -> str:
@@ -1025,13 +1032,14 @@ class MainWindow(QMainWindow):
             t = Tile(d.name, d.edition, tag="" if d.enabled else "Soon")
             t.setEnabled(d.enabled)
             if d.needs_password:
-                t.setToolTip(f"{d.name} is written to the drive byte for byte, which Linux only allows "
-                             "after your password. You'll be asked once, when writing starts.")
+                t.setToolTip(plain_tip(
+                    f"{d.name} is written to the drive byte for byte, which Linux only allows after your "
+                    "password. You'll be asked once, when writing starts."))
             self.system_grid.addWidget(t, i // 3, i % 3)
             self.system_tiles.append(t)
         for d in self.labs_systems:
             t = Tile(d.name, d.edition, tag="Labs")
-            t.setToolTip(d.warning or "")
+            t.setToolTip(plain_tip(d.warning or ""))
             self.labs_box.layout().addWidget(t)
             self.system_tiles.append(t)
         for t, d in zip(self.system_tiles, self.catalog + self.labs_systems, strict=True):
@@ -1049,7 +1057,6 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         self.confirm_title = label("", "title")
         self.confirm_text = label("", "hint")
-        self.confirm_text.setTextFormat(Qt.PlainText)  # file names go in it
         lay.addWidget(self.confirm_title)
         lay.addSpacing(8)
         lay.addWidget(self.confirm_text)
@@ -1201,7 +1208,6 @@ class MainWindow(QMainWindow):
         inner.addSpacing(16)
         self.result_title = label("", "title")
         self.result_text = label("", "hint")
-        self.result_text.setTextFormat(Qt.PlainText)  # file names go in it
         self.result_lines = label("")  # a test report or the images added
         self.result_lines.setStyleSheet("font-size: 15px;")
         self.result_after = label("", "hint")
@@ -1323,7 +1329,6 @@ class MainWindow(QMainWindow):
         self.bios_btn = quiet_button("Choose file")
         self.bios_btn.clicked.connect(self._labs_bios)
         self.bios_card = Card("BIOS update drive", "", self.bios_btn)
-        self.bios_card.note.setTextFormat(Qt.PlainText)  # a refused file's name goes in it
         b.addWidget(self.test_card)
         b.addWidget(self.check_card)
         b.addWidget(self.bios_card)
@@ -2212,8 +2217,9 @@ class MainWindow(QMainWindow):
             return
         if self._fetches:
             self.refresh.cancel()
+            end = time.monotonic() + 3  # for all of them together
             for t in self._fetches:
-                t.thread.join(3)
+                t.thread.join(max(0, end - time.monotonic()))
         event.accept()
 
     def _close_when_idle(self) -> None:

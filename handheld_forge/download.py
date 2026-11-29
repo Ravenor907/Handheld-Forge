@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .config import Distro, ImageSource, host_of, match_build
+from .config import Distro, ImageSource, host_of, match_build, safe_file_name
 from .verify import CHUNK, HashWorker, VerificationError, parse_checksum, sha256_file, verify_signature
 
 USER_AGENT = f"HandheldForge/{__version__} (+https://github.com/Ravenor907/Handheld-Forge)"
@@ -216,10 +216,14 @@ def newest_build(img: ImageSource, log: LogFn = print) -> ImageSource:
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError, IndexError, re.error) as e:
         log(f"Couldn't read {img.latest_page} ({e}); using the known build")
         return img
-    # A "build" longer than any real one would blow up the addresses it is swapped into.
-    if newest is None or newest <= known or len(newest) > 200:
+    if newest is None or newest <= known:
         return img
-    moved = img.at(newest)
+    # The build is swapped into the addresses, so a "/" in it would change the file asked for, and one
+    # longer than any real build would blow them up.
+    moved = img.at(newest) if re.fullmatch(r"[A-Za-z0-9._-]{1,200}", newest) else None
+    if moved is None or not safe_file_name(moved.iso_url):
+        log(f"The build on {img.latest_page} isn't a plain one; using the known build")
+        return img
     # The build is swapped into the whole address, so a pattern that captures part of the server's
     # name could send the download somewhere else. The server must stay the same.
     for was, now in ((img.iso_url, moved.iso_url), (img.checksum_url, moved.checksum_url)):

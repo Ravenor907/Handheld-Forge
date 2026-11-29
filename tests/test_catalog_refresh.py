@@ -1,10 +1,16 @@
 """The list of systems fetched from GitHub (docs/designs/briefs/catalog-refresh-spec.md).
 A local web server stands in for GitHub; nothing here touches the network or the real home folder."""
 
+import contextlib
 import copy
+import hashlib
 import http.server
 import json
 import os
+import signal
+import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -15,6 +21,7 @@ from unittest import mock
 from handheld_forge import catalog_refresh, cli, config, download
 from handheld_forge.catalog_refresh import CatalogRefresh
 from handheld_forge.config import ImageSource
+from handheld_forge.drives import Drive
 
 MAIN = json.loads(config.CATALOG_PATH.read_text("utf-8"))
 LABS = json.loads(config.LABS_PATH.read_text("utf-8"))
@@ -67,6 +74,50 @@ def new_system(distro_id="newos", **more):
 
 def listing(*entries, **more):
     return {"schema": 1, "distros": list(entries), **more}
+
+
+def slow_system(distro_id, pattern=SLOW_PATTERN):
+    """An entry whose own pattern never finishes on its own address."""
+    return new_system(distro_id, images=[{
+        "label": "a", "iso_url": "https://new.example/" + "a" * 40 + "-" + distro_id,
+        "latest_page": "https://new.example/", "latest_pattern": pattern}])
+
+
+def patterned(distro_id):
+    return new_system(distro_id, images=[{
+        "label": "a", "iso_url": "https://new.example/os-7.iso",
+        "latest_page": "https://new.example/", "latest_pattern": r"os-(\d+)\.iso"}])
+
+
+@contextlib.contextmanager
+def counting_helpers():
+    """Every helper process started while this is on."""
+    real, started = config.start_helper, []
+
+    def start(*a):
+        started.append(real(*a))
+        return started[-1]
+
+    with mock.patch.object(config, "start_helper", start):
+        yield started
+
+
+def running(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+# Starts a helper on a match that never finishes, says which process it is, and waits to be killed.
+PARENT = """import json, time
+from handheld_forge import config
+proc = config.start_helper(1.0)
+proc.stdin.write(json.dumps([r"(a+)+$", "a" * 40 + "!", False]).encode())
+proc.stdin.close()
+print(proc.pid, flush=True)
+time.sleep(30)
+"""
 
 
 class Base(unittest.TestCase):
@@ -304,13 +355,11 @@ class PatternTests(Base):
         self.assertEqual(1, len(self.logs))
 
     def test_patterns_that_never_finish(self):
-        bad = new_system("bad", images=[{
-            "label": "a", "iso_url": "https://new.example/" + "a" * 40 + "!",
-            "latest_page": "https://new.example/", "latest_pattern": SLOW_PATTERN}])
+        self.serve(listing(slow_system("bad"), new_system("companion")))
         start = time.monotonic()
-        self.assertEqual(["companion"], [d.id for d in self.fetched(bad).main])
+        self.assertFalse(self.refresh().fetch())
         self.assertLess(time.monotonic() - start, 5)
-        self.assertNotIn("a" * 40, (self.tmp / "saved/distros.json").read_text())  # costs nothing next start
+        self.assertFalse((self.tmp / "saved/distros.json").exists())
         for pattern, page in ((r"os-(a+)+$", "os-" + "a" * 40 + "!"),
                               (r"os-(a|a)*x", "os-" + "a" * 3_000_000)):  # deep backtracking
             img = ImageSource("a", "https://a.example/os-a", None, None, False, "https://a.example/", pattern)
@@ -322,14 +371,155 @@ class PatternTests(Base):
             self.assertLess(time.monotonic() - start, 5)
             self.assertEqual(1, len(self.logs), self.logs)
 
-    def test_many_slow_entries_share_one_budget(self):
-        slow = [new_system(f"s{i}", images=[{
-            "label": "a", "iso_url": "https://new.example/" + "a" * 40 + f"!{i}",
-            "latest_page": "https://new.example/", "latest_pattern": SLOW_PATTERN}]) for i in range(20)]
-        with mock.patch.object(catalog_refresh, "MATCH_BUDGET", 1):
+    def test_never_finishing_patterns_share_one_budget(self):
+        self.serve(listing(*(slow_system(f"s{i}") for i in range(3)), new_system("companion")))
+        with counting_helpers() as started:
             start = time.monotonic()
-            self.assertEqual(["companion"], [d.id for d in self.fetched(*slow).main])
-        self.assertLess(time.monotonic() - start, 5)
+            self.assertFalse(self.refresh().fetch())
+        self.assertLess(time.monotonic() - start, 1.3)  # one 0.5 s budget, not three
+        self.assertEqual(1, len(started))
+        self.assertFalse((self.tmp / "saved/distros.json").exists())
+        self.assertEqual(catalog_refresh.built_in(), self.refresh().load())
+
+    def test_a_pattern_that_does_not_compile_drops_its_entry_alone(self):
+        self.assertEqual(["companion"], [d.id for d in self.fetched(slow_system("bad", "(")).main])
+
+    def test_a_built_in_pattern_is_looked_up_in_the_helper(self):
+        img = ImageSource("a", "https://a.example/os-a", None, None, False, "https://a.example/",
+                          SLOW_PATTERN)
+        with mock.patch.object(config, "built_in_patterns", return_value=frozenset({SLOW_PATTERN})), \
+                mock.patch.object(ImageSource, "build", "a"):
+            start = time.monotonic()
+            self.assertEqual(img, self.look_up(img, "a" * 26 + "!"))
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(1, len(self.logs), self.logs)
+
+    def test_a_helper_ends_by_itself(self):
+        proc = config.start_helper(1.0)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        proc.stdin.write(json.dumps([SLOW_PATTERN, "a" * 40 + "!", False]).encode())
+        proc.stdin.close()
+        self.assertEqual(-signal.SIGALRM, proc.wait(4.0))
+
+    def test_a_helper_is_gone_after_its_parent_is_killed(self):
+        parent = subprocess.Popen([sys.executable, "-c", PARENT], stdout=subprocess.PIPE)
+        self.addCleanup(parent.stdout.close)
+        pid = int(parent.stdout.readline())
+        parent.kill()
+        parent.wait()
+        self.assertTrue(running(pid))
+        end = time.monotonic() + 4
+        while running(pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        left = running(pid)
+        if left:
+            os.kill(pid, signal.SIGKILL)
+        self.assertFalse(left)
+
+
+class SavedCopyTests(Base):
+    def saved_with_a_pattern(self):
+        self.serve(listing(patterned("p"), new_system("companion")))
+        self.assertTrue(self.refresh().fetch(), self.logs)
+        return self.tmp / "saved/distros.json"
+
+    def test_reading_the_saved_copy_starts_no_process(self):
+        with counting_helpers() as started:
+            self.saved_with_a_pattern()
+            self.assertEqual(1, len(started))
+            lists = self.refresh().load()
+            self.assertEqual(["p", "companion"], [d.id for d in lists.main])
+            self.assertEqual("7", lists.main[0].images[0].build)
+            self.assertEqual("https://new.example/os-9.iso", lists.main[0].images[0].at("9").iso_url)
+            self.assertEqual("9", lists.main[0].images[0].at("9").build)
+            self.assertEqual(1, len(started))
+
+    def test_a_changed_saved_copy_is_deleted(self):
+        path = self.saved_with_a_pattern()
+        good = path.read_bytes()
+        for at in (good.index(b"New OS"), good.index(b" ") + 1, len(good) - 1):
+            changed = bytearray(good)
+            changed[at] ^= 1
+            path.write_bytes(changed)
+            self.assertEqual(catalog_refresh.built_in(), self.refresh().load())
+            self.assertFalse(path.exists())
+        first, body = good.split(b"\n", 1)
+        version, when, digest = first.decode().split(" ")
+        self.assertEqual(hashlib.sha256(f"{version} {when}\n".encode() + body).hexdigest(), digest)
+
+
+class HandshakeTests(Base):
+    def silent_server(self, drip: bool):
+        """Takes the connection and then sends nothing, or one byte of a handshake now and then."""
+        server = socket.create_server(("127.0.0.1", 0))
+        taken = threading.Event()
+        self.addCleanup(server.close)
+
+        def serve():
+            try:
+                with server.accept()[0] as conn:
+                    taken.set()
+                    if not drip:
+                        RELEASE.wait(8)
+                        return
+                    conn.sendall(b"\x16\x03\x03\x40\x00")  # a long record is coming
+                    for _ in range(60):
+                        if RELEASE.wait(0.1):
+                            break
+                        conn.sendall(b"\0")
+            except OSError:
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        return f"https://127.0.0.1:{server.getsockname()[1]}", taken
+
+    def test_the_limit_covers_the_handshake(self):
+        for drip in (False, True):
+            base, _ = self.silent_server(drip)
+            start = time.monotonic()
+            self.assertFalse(self.refresh(base_url=base, timeout=1).fetch())
+            self.assertLess(time.monotonic() - start, 3)
+
+    def test_cancel_ends_a_handshake_at_once(self):
+        for drip in (False, True):
+            base, taken = self.silent_server(drip)
+            refresh = self.refresh(base_url=base, timeout=5)
+            thread = threading.Thread(target=refresh.fetch, daemon=True)
+            thread.start()
+            self.assertTrue(taken.wait(3))
+            time.sleep(0.2)
+            start = time.monotonic()
+            refresh.cancel()
+            self.assertLess(time.monotonic() - start, 0.5)
+            thread.join(1)
+            self.assertFalse(thread.is_alive())
+
+
+class BuiltInRuleTests(Base):
+    def test_format_write_and_warning_stay(self):
+        cachy = entry("cachyos-handheld")
+        for change in ({"warning": None}, {"warning": ""}, {"write": "copy"}, {"format": "raw-gz"}):
+            self.assert_built_in({**cachy, "name": "Changed", **change})
+        self.assert_built_in({**entry("steamos"), "name": "Changed", "format": "raw-gz"})
+        self.assert_built_in({**entry("bazzite-deck"), "name": "Changed", "write": "raw"})
+
+    def test_file_names(self):
+        for name in ("..", ".hidden", "", "images.txt", "Images.TXT", "a%2fb.iso", "x.iso?y",
+                     "a" * 201):
+            bad = new_system("bad")
+            bad["images"][0]["iso_url"] = "https://new.example/" + name
+            self.assertEqual(["companion"], [d.id for d in self.fetched(bad).main], name)
+        good = new_system("good")
+        good["images"][0]["iso_url"] = "https://new.example/A_b-1.2+3.iso"
+        self.assertEqual(["good", "companion"], [d.id for d in self.fetched(good).main])
+
+    def test_the_built_in_lists_pass_their_own_rules(self):
+        for data, shipped, other in ((MAIN, config.load_catalog(), config.load_labs()),
+                                     (LABS, config.load_labs(), config.load_catalog())):
+            checked = catalog_refresh.check(json.dumps(data), shipped, other)
+            self.assertEqual([], [e for e in json.loads(checked.text)["distros"] if len(e) == 1])
 
 
 try:
@@ -426,6 +616,59 @@ class WindowTests(Base):
         self.settle(w)
         self.assertEqual(3, len(self.tiles(w)))
         w.thread = None
+
+    def test_a_fetched_warning_is_shown_as_written(self):
+        self.serve(listing(new_system(warning="<b>x</b>", name="<i>n</i>")))
+        w = self.window()
+        w.refresh_catalog(asked=True)
+        self.settle(w)
+        drive = Drive("/dev/sdz", "sdz", 64 * 10**9, "Stick", (), True, "")
+        with mock.patch.object(w, "_drive", return_value=drive), mock.patch.object(w, "_refresh_checks"):
+            w._ask_confirm()
+        self.assertIn("<b>x</b>", w.confirm_warning.text())
+        for lab in (w.confirm_warning, w.empty_hint, w.confirm_text, w.work_title, w.work_status,
+                    w.work_detail, w.storage_line.note, w.check_card.detail):
+            self.assertEqual(self.gui.Qt.PlainText, lab.textFormat())
+
+    def test_tooltips_never_read_markup(self):
+        self.serve(listing(new_system(write="raw", name="<i>n</i>")),
+                   listing(new_system("newlab", warning="<b>x</b> &amp;")))
+        self.assertTrue(self.refresh().fetch())
+        w = self.window()
+        from PySide6.QtGui import QTextDocumentFragment
+        shown = [QTextDocumentFragment.fromHtml(t.toolTip()).toPlainText() for t in w.system_tiles]
+        self.assertTrue(shown[0].startswith("<i>n</i> is written"), shown)
+        self.assertEqual("<b>x</b> &amp;", shown[-1])
+
+    def test_closing_during_a_check_leaves_no_thread_and_no_process(self):
+        self.serve(listing(slow_system("bad")))
+        w = self.window()
+        with mock.patch.object(config, "MATCH_TIMEOUT", 30), counting_helpers() as started:
+            w.refresh_catalog(asked=True)
+            thread = w._fetches[0].thread
+            end = time.monotonic() + 5
+            while not started and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue(started)
+            start = time.monotonic()
+            w.close()
+            self.assertLess(time.monotonic() - start, 2)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNotNone(started[0].poll())
+        self.assertFalse((self.tmp / "saved/distros.json").exists())
+
+    def test_closing_waits_three_seconds_in_all(self):
+        w = self.window()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        with mock.patch.object(w.refresh, "fetch", lambda: release.wait(20)):
+            w.refresh_catalog(asked=True)
+            w.refresh_catalog(asked=True)
+        start = time.monotonic()
+        w.close()
+        self.assertLess(time.monotonic() - start, 4.5)
+        release.set()
+        w._fetches.clear()
 
     def test_check_for_updates_also_reads_the_list(self):
         self.serve(listing(new_system()))

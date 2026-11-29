@@ -4,6 +4,7 @@ rules are in docs/designs/briefs/catalog-refresh-spec.md and the Android app fol
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
@@ -27,8 +28,6 @@ MAIN, LABS = "distros.json", "labs.json"
 CAP = 256 * 1024
 TIMEOUT = 10.0  # for the whole fetch of one file
 DAY = 24 * 60 * 60
-# All of one list's new patterns together; entries past it are dropped, so no list takes minutes.
-MATCH_BUDGET = 10.0
 FORMATS = {"iso", "raw-bz2", "raw-gz", "raw-xz"}
 ADDRESSES = ("iso_url", "checksum_url", "signature_url", "latest_page")
 
@@ -90,20 +89,22 @@ def _well_formed(raw: dict) -> bool:
     return True
 
 
-def _entry(raw: dict, known: dict[str, Distro], deadline: float) -> Distro | None:
+def _entry(raw: dict, known: dict[str, Distro], find: Callable) -> Distro | None:
     """One fetched entry, or None (or an exception) when it must be dropped."""
     if not _well_formed(raw):
         return None
-    new_patterns = {i.get("latest_pattern") for i in raw.get("images", [])} - config.built_in_patterns()
-    if new_patterns and time.monotonic() > deadline:
+    d = config.parse_entry(raw, find)  # the built-in loader's own checks
+    if not all(config.safe_file_name(i.iso_url) for i in d.images):
         return None
-    d = config.parse_entry(raw)  # the built-in loader's own checks
     key = raw.get("public_key")
     if key is not None and not (re.fullmatch(r"keys/[A-Za-z0-9_-]+\.pub", key) and d.public_key.is_file()):
         return None
     old = known.get(d.id)
     if old is None:
         return d
+    # How the drive is written, and what is said before erasing it, stay as built in.
+    if (d.format, d.write) != (old.format, old.write) or (old.warning and not (d.warning or "").strip()):
+        return None
     if d.min_drive_gb < old.min_drive_gb:
         return None
     if old.images and old.images[0].require_signature:
@@ -125,10 +126,36 @@ class _Checked:
     text: str  # what to save: dropped entries are cut down to their id, so they cost nothing again
 
 
-def check(text: str, shipped: list[Distro], other: list[Distro]) -> _Checked | None:
-    """A fetched list held against the built-in ones, or None for a file to throw away. `shipped` is
-    the built-in list of the same file, `other` the one of the other file. A dropped entry with an id
-    in `shipped` is replaced by the built-in entry."""
+class _Finder:
+    """Each entry's own build, for one file. Built-in patterns are matched here. Others are looked up
+    in what a saved copy recorded; for a fetched file they run in helpers that share one time budget,
+    and MatchTimeout means the file is to be thrown away."""
+
+    def __init__(self, recorded: list | None, stop: threading.Event | None, running: set | None) -> None:
+        self.saved = recorded is not None
+        self.found = {(p, u): b for p, u, b in recorded or ()}
+        self.stop, self.running = stop or threading.Event(), running
+        self.left = config.MATCH_TIMEOUT
+
+    def __call__(self, pattern: str, url: str) -> str | None:
+        if pattern in config.built_in_patterns():
+            return config.match_build(pattern, url)
+        if not self.saved and (pattern, url) not in self.found:
+            if self.left <= 0 or self.stop.is_set():
+                raise config.MatchTimeout("out of time")
+            start = time.monotonic()
+            self.found[pattern, url] = config.match_build(
+                pattern, url, timeout=self.left, running=self.running, stop=self.stop)
+            self.left -= time.monotonic() - start
+        return self.found.get((pattern, url))
+
+
+def check(text: str, shipped: list[Distro], other: list[Distro], saved: bool = False,
+          stop: threading.Event | None = None, running: set | None = None) -> _Checked | None:
+    """A list held against the built-in ones, or None for a file to throw away. `shipped` is the
+    built-in list of the same file, `other` the one of the other file. A dropped entry with an id in
+    `shipped` is replaced by the built-in entry. A `saved` copy starts no process; a fetched one is
+    given up when `stop` is set."""
     try:
         data = json.loads(text)
         if data.get("schema") != 1:
@@ -136,15 +163,19 @@ def check(text: str, shipped: list[Distro], other: list[Distro]) -> _Checked | N
         known = {d.id: d for d in other + shipped}
         elsewhere = {d.id for d in other}
         fallback = {d.id: d for d in shipped}
-        deadline = time.monotonic() + MATCH_BUDGET
+        find = _Finder(data["found"] if saved else None, stop, running)
         distros, kept, seen, usable = [], [], set(), False
         for raw in data["distros"]:
+            if find.stop.is_set():
+                return None
             distro_id = raw.get("id") if isinstance(raw, dict) else None
             if not isinstance(distro_id, str) or distro_id in seen:
                 continue
             seen.add(distro_id)
             try:
-                entry = None if distro_id in elsewhere else _entry(raw, known, deadline)
+                entry = None if distro_id in elsewhere else _entry(raw, known, find)
+            except config.MatchTimeout:
+                raise
             except Exception:  # noqa: BLE001 - whatever is wrong with it, only this entry goes
                 entry = None
             kept.append(raw if entry else {"id": distro_id})
@@ -155,9 +186,15 @@ def check(text: str, shipped: list[Distro], other: list[Distro]) -> _Checked | N
             return None
         menu = data.get("boot_menu")
         menu = menu if _strings(menu) else None
-        return _Checked(distros, menu, json.dumps({"schema": 1, "boot_menu": menu, "distros": kept}))
-    except Exception:  # noqa: BLE001 - not JSON, not a list of systems, nested too deep
+        found = [[p, u, b] for (p, u), b in find.found.items() if b]
+        return _Checked(distros, menu, json.dumps(
+            {"schema": 1, "boot_menu": menu, "distros": kept, "found": found}))
+    except Exception:  # noqa: BLE001 - not JSON, not a list of systems, nested too deep, out of time
         return None
+
+
+def _digest(version: str, when: str, body: bytes) -> str:
+    return hashlib.sha256(f"{version} {when}\n".encode() + body).hexdigest()
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -168,7 +205,7 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 def _hang_up(socks: list[socket.socket]) -> None:
     for s in list(socks):
         try:
-            socket.socket.shutdown(s, socket.SHUT_RDWR)
+            s.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
 
@@ -182,6 +219,7 @@ class CatalogRefresh:
         self.log = log or (lambda m: print(m, file=sys.stderr))
         self._stop = threading.Event()
         self._socks: list[socket.socket] = []
+        self._helpers: set = set()  # matching processes at work
 
     def load(self) -> Lists:
         """The saved lists where they are still good, else the built-in ones. Never touches the network."""
@@ -214,24 +252,39 @@ class CatalogRefresh:
         """Ends a fetch that's under way, from another thread; nothing more is saved."""
         self._stop.set()
         _hang_up(self._socks)
-
+        for helper in list(self._helpers):
+            helper.kill()
 
     def _checked(self, name: str, shipped: list[Distro], other: list[Distro]) -> _Checked | None:
         saved = self._saved(name)
-        return check(saved[1], shipped, other) if saved else None
+        return check(saved[1], shipped, other, saved=True) if saved else None
 
     def _saved(self, name: str) -> tuple[float, str] | None:
-        """(time fetched, text). The first line is "<app version> <time>"; another version's is ignored."""
+        """(time fetched, text). The first line is "<app version> <time> <SHA-256 of the rest and
+        those two>"; another version's copy is ignored, a damaged one deleted."""
+        path = self.dir / name
         try:
-            first, text = (self.dir / name).read_text("utf-8").split("\n", 1)
-            version, when = first.split(" ")
-            return (float(when), text) if version == self.version else None
-        except (OSError, ValueError):
+            data = path.read_bytes()
+        except OSError:
             return None
+        try:
+            first, body = data.split(b"\n", 1)
+            version, when, digest = first.decode().split(" ")
+            if digest == _digest(version, when, body):
+                return (float(when), body.decode()) if version == self.version else None
+        except ValueError:
+            pass
+        self.log(f"The saved {name} is damaged; using the built-in list")
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
     def _fetch_one(self, name: str, shipped: list[Distro], other: list[Distro]) -> bool:
         try:
-            checked = check(self._download(f"{self.base_url}/{name}"), shipped, other)
+            checked = check(self._download(f"{self.base_url}/{name}"), shipped, other,
+                            stop=self._stop, running=self._helpers)
             if checked is None:
                 raise ValueError("not a usable list")
             if self._stop.is_set():
@@ -239,8 +292,9 @@ class CatalogRefresh:
             self.dir.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(suffix=".tmp", dir=self.dir)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(f"{self.version} {self.now()}\n{checked.text}")
+                when, body = str(self.now()), checked.text.encode()
+                with os.fdopen(fd, "wb") as f:
+                    f.write(f"{self.version} {when} {_digest(self.version, when, body)}\n".encode() + body)
                 os.replace(tmp, self.dir / name)
             finally:
                 Path(tmp).unlink(missing_ok=True)
@@ -256,14 +310,33 @@ class CatalogRefresh:
         mine: list[socket.socket] = []  # this download's; self._socks has every one, for cancel()
         late, stop, every = threading.Event(), self._stop, self._socks
 
-        def recorded(kind):
-            class Connection(kind):
-                def connect(self):
-                    super().connect()
-                    mine.append(self.sock)
-                    every.append(self.sock)
+        def open_socket(address, timeout=None, source_address=None):
+            """As socket.create_connection, but each socket can be shut from outside before it starts
+            to connect. The copy kept for that stays good once TLS has taken the socket over."""
+            error: OSError = OSError("the server has no address")
+            for family, kind, proto, _, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+                sock = None
+                try:
+                    sock = socket.socket(family, kind, proto)
+                    mine.append(sock.dup())
+                    every.append(mine[-1])
+                    sock.settimeout(timeout)
+                    if not (late.is_set() or stop.is_set()):
+                        sock.connect(target)
                     if late.is_set() or stop.is_set():  # decided while still connecting
                         raise TimeoutError("timed out")
+                    return sock
+                except OSError as e:
+                    error = e
+                    if sock:
+                        sock.close()
+            raise error
+
+        def recorded(kind):
+            class Connection(kind):
+                def __init__(self, *args, **more):
+                    super().__init__(*args, **more)
+                    self._create_connection = open_socket  # what connect() calls, before any TLS
             return Connection
 
         class Http(urllib.request.HTTPHandler):
@@ -295,3 +368,4 @@ class CatalogRefresh:
             timer.cancel()
             for s in mine:
                 every.remove(s)
+                s.close()
