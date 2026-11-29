@@ -2139,7 +2139,8 @@ class MainWindow(QMainWindow):
 
     def _show_lists(self, lists) -> None:
         # A confirm screen names the picked system, which may change or go: back to the start first.
-        if self.stack.currentWidget() is self.confirm_page:
+        # Format drive names no system, so its page (and a chosen file) stays.
+        if self.stack.currentWidget() is self.confirm_page and self._choice() != FORMAT:
             self._leave_confirm()
         picked = self._distro() if self._choice() == SYSTEM else None
         was_system = self._choice() == SYSTEM
