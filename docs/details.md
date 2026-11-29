@@ -11,7 +11,7 @@ Pick a system, pick a USB drive, press **Create boot drive**. No terminal, no pa
 | SteamOS (Steam Deck recovery image) | Ready (asks for your password once) | Ready |
 | CachyOS Handheld | Ready (asks for your password once) | Ready |
 | Your own file, Ventoy, Format drive | Ready | Ready |
-| Labs: Batocera, drive test, check a drive | Ready | Ready |
+| Labs: Batocera, SystemRescue, drive test, check a drive | Ready | Ready |
 
 Both apps work the same way: a short "Before you start" check (battery, internet, metered connection) and a tick box to leave it alone, a reminder while it works, Stop asks before stopping, downloads resume through dropped connections, and when the drive is ready they show how to open the boot menu and get through that system's installer.
 
@@ -43,7 +43,7 @@ The desktop app has everything the Android app has (see [Android](#android) for 
 
 - **Your own file**, **Ventoy** (with the Secure Boot choice) and **Format drive** are tiles under the systems. A drive with Ventoy on it says so, and **Add images** opens its files: pick images, mark one to start on its own, remove one.
 - **Password.** Anything that rewrites the whole drive (your own file, installing Ventoy, the drive test, checking a drive) asks for your password once, like SteamOS. Adding images, starting on its own and removing go through the desktop's own mount of the drive, with no password, and each image is read back from the drive (not from memory) after copying. Format drive uses the system's exFAT tools with no password, and falls back to the app's own formatter (one password) if they're missing.
-- **Labs.** Tap the version number at the top right 10 times; the arrow next to it opens the app menu. Labs shows Batocera and a **Labs** button with the same two settings and two tools as on Android. The settings live in `~/.config/handheld-forge/settings.json`; **Turn off Labs** in the app menu hides it all again.
+- **Labs.** Tap the version number at the top right 10 times; the arrow next to it opens the app menu. Labs shows Batocera, SystemRescue and a **Labs** button with the same two settings and two tools as on Android. The settings live in `~/.config/handheld-forge/settings.json`; **Turn off Labs** in the app menu hides it all again.
 - **Speed.** `.bz2` images unpack on every core, and the log says how long the write took, where the time went, and the USB speed the drive is connected at.
 
 Both apps share `handheld_forge/distros.json`, `handheld_forge/labs.json` and the Bazzite key, and CI runs both apps' Format and Ventoy drives through the same checks.
@@ -114,7 +114,7 @@ There's also an Android app in [`android/`](../android/). It makes the same boot
 - **Format drive.** Erases the drive to one empty exFAT partition named USB DRIVE that works on Windows, macOS, Linux and Android, with no 4 GB file limit. Handy after a stick has been a boot drive and no longer shows up properly.
 - **Fast unpacking.** `.bz2` images (like SteamOS's) are unpacked on all of the phone's cores at once, the way lbzip2 does it, and other formats are unpacked on their own thread while the USB writes go on. CI checks that Valve's real SteamOS image comes out byte for byte the same as with `bzip2 -d`.
 - **Where the time goes.** After writing, the log says how long it took, how fast it was, and how much of that time was spent waiting on the drive versus waiting on the image (downloading or unpacking). It also logs the USB speed the drive is connected at: a USB 3 stick behind a USB 2 port or adapter tops out around 40 MB/s.
-- **Labs.** Tap the version number 10 times to show experimental systems (Batocera) and a **Labs** button at the top. Labs has two settings and two tools:
+- **Labs.** Tap the version number 10 times to show experimental systems (Batocera, and SystemRescue for memory and hardware tests) and a **Labs** button at the top. Labs has two settings and two tools:
   - *Write while downloading:* starts writing as the download comes in, so most of the download time disappears. The download is still saved, checked against the checksum and signature at the end, and then follows the same clean-up as any download; if it fails, the drive has to be made again.
   - *Skip the read-back check:* saves close to half the time after writing, at the cost of not catching a fake or failing drive.
   - *Test a drive:* writes 1 to 4 GB from the start of the drive (about 90 seconds' worth), timing each 256 MB so a stick that slows down once its cache fills shows it, then puts 1 MB markers across the rest of the drive up to its last megabyte and reads everything back. It reports real write and read speed, whether the full capacity is real, and how long a SteamOS image would take. It erases the drive, then formats it as exFAT.

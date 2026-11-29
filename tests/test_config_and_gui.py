@@ -376,7 +376,7 @@ class GuiParityTests(unittest.TestCase):
         self.assertIn("1 more tap to turn on Labs", w.empty_hint.text())
         w.version_btn.click()
         self.assertTrue(w.labs_btn.isVisibleTo(w))
-        self.assertTrue(w.labs_box.isVisibleTo(w))  # Batocera
+        self.assertTrue(w.labs_box.isVisibleTo(w))  # Batocera, SystemRescue
         self.assertTrue(gui.settings.load().labs)
         self.shot(w, "p6-labs-on")
         w.labs_btn.click()

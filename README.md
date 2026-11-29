@@ -67,7 +67,7 @@ Then open **Handheld Forge** from your app menu. Bazzite, adding images and Form
 | CachyOS Handheld | ✓ | ✓ |
 | Your own ISO or image | ✓ | ✓ |
 | Ventoy, add images, format | ✓ | ✓ |
-| Labs (Batocera, drive test, check) | ✓ | ✓ |
+| Labs (Batocera, SystemRescue, drive test, check) | ✓ | ✓ |
 
 ## It won't eat your laptop
 

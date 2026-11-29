@@ -21,6 +21,12 @@ from handheld_forge.imagekind import ImageKind
 from handheld_forge.verify import VerificationError
 
 
+def new_threads(before):
+    """Threads started since `before` was taken that are still there. Counting every thread instead
+    went wrong when one left by an earlier test ended in the middle of a test."""
+    return [t for t in threading.enumerate() if t not in before]
+
+
 class MarkerSearchTests(unittest.TestCase):
     def plain(self, window):
         """A search per core, the slow and obvious way."""
@@ -155,7 +161,7 @@ class DriveTestHelperTests(unittest.TestCase):
             ahead.close()
 
     def test_run_writes_the_pattern_and_leaves_no_thread(self):
-        before = threading.active_count()
+        before = set(threading.enumerate())
         with tempfile.TemporaryDirectory() as d:
             for cls in (FileDisk, None):
                 p = Path(d) / "disk"
@@ -173,10 +179,10 @@ class DriveTestHelperTests(unittest.TestCase):
                 with open(p, "rb") as f:
                     for at in range(0, rep.tested_bytes, 4 << 20):
                         self.assertEqual(f.read(4 << 20), drivetest.pattern(4 << 20, at, 99))
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(new_threads(before), [])
 
     def test_cancel_and_drive_errors_leave_no_thread(self):
-        before = threading.active_count()
+        before = set(threading.enumerate())
 
         class Dies(FileDisk):
             def write(self, lba, data):
@@ -194,7 +200,7 @@ class DriveTestHelperTests(unittest.TestCase):
             with FileDisk(p) as dev, self.assertRaises(rawwrite.Cancelled):
                 drivetest.run(dev, log=lambda m: None, min_bytes=16 << 20, spots=4, seed=1,
                               cancel=lambda: calls.append(1) or len(calls) > 2)
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(new_threads(before), [])
 
 
 class WriteAheadTests(unittest.TestCase):
@@ -254,7 +260,7 @@ class WriteAheadTests(unittest.TestCase):
             self.write(src, False, expected_sha256=hashlib.sha256(self.data[:-1]).hexdigest())
 
     def test_stopping_early_leaves_no_thread_and_the_same_drive(self):
-        before = threading.active_count()
+        before = set(threading.enumerate())
         src = self.dir / "image"
         src.write_bytes(self.data)
         results = []
@@ -275,7 +281,7 @@ class WriteAheadTests(unittest.TestCase):
             results.append(dev.read_bytes())
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0][: rawwrite.CHUNK], self.data[: rawwrite.CHUNK])
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(new_threads(before), [])
 
     def test_damage_is_reported_after_the_good_part_is_written(self):
         blob = lzma.compress(self.data, preset=0)
@@ -303,7 +309,7 @@ class ImportCopyTests(unittest.TestCase):
         r = random.Random(12)
         body = b"".join(r.randbytes(250_000) + bytes(250_000) for _ in range(18))
         disk = bytes(510) + b"\x55\xaa" + body + b"x"
-        before = threading.active_count()
+        before = set(threading.enumerate())
         with tempfile.TemporaryDirectory() as d:
             mp, src = Path(d) / "mp", Path(d) / "src"
             mp.mkdir()
@@ -342,7 +348,7 @@ class ImportCopyTests(unittest.TestCase):
             with self.assertRaises(rawwrite.RawWriteError):
                 jobs._read_back(mp / "a.img", len(disk) - 1, sha, lambda *a: None, 0, len(disk), None)
             jobs._read_back(mp / "a.img", len(disk), sha, lambda *a: None, 0, len(disk), None)
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(new_threads(before), [])
 
 
 FILES: dict[str, bytes] = {}
@@ -442,13 +448,13 @@ class HashWhileDownloadingTests(unittest.TestCase):
         (self.cache / "live.iso.part.expected").write_text(self.sha)
 
     def test_a_fresh_download_is_not_read_again(self):
-        before = threading.active_count()
+        before = set(threading.enumerate())
         img, stages = self.prepare()
         self.assertEqual((img.sha256, img.path.read_bytes(), img.from_cache), (self.sha, self.data, False))
         self.assertEqual(self.reads, [])
         self.assertEqual([s for s in stages if s[0] == "verify"],
                          [("verify", 0, 0), ("verify", len(self.data), len(self.data))])
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(new_threads(before), [])
 
     def test_a_download_that_does_not_match_is_deleted(self):
         FILES["/live.iso"] = self.data[:-1] + bytes([self.data[-1] ^ 1])

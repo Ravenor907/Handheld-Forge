@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "handheld_forge" / "distros.json"
-# Labs systems (Batocera), shown once Labs is on.
+# Labs systems (Batocera, SystemRescue), shown once Labs is on.
 LABS = ROOT / "handheld_forge" / "labs.json"
 
 

@@ -209,8 +209,12 @@ class WriterKinds(Base):
 
     def test_labs_catalog_is_shared_with_android(self):
         labs = load_labs()
-        self.assertEqual(["batocera"], [d.id for d in labs])
-        self.assertTrue(all(d.labs and d.needs_password and d.format == "raw-gz" for d in labs))
+        self.assertEqual(["batocera", "systemrescue"], [d.id for d in labs])
+        self.assertTrue(all(d.labs and d.needs_password for d in labs))
+        self.assertEqual(["raw-gz", "iso"], [d.format for d in labs])
+        rescue = labs[1]
+        self.assertEqual(4, rescue.min_drive_gb)
+        self.assertTrue(all(i.checksum_url and i.build for i in rescue.images))
 
 
 class SettingsTests(Base):

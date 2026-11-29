@@ -80,8 +80,9 @@ class CatalogTest {
         val labs = io.github.ravenor907.handheldforge.Labs.parse(
             repoFile("handheld_forge/labs.json").readText(), main.map { it.id }.toSet(),
         )
-        assertEquals(listOf("batocera"), labs.map { it.id })
-        val bat = labs.single()
+        assertEquals(listOf("batocera", "systemrescue"), labs.map { it.id })
+        assertTrue(labs.all { it.enabled && it.hidden })
+        val bat = labs.first()
         assertTrue(bat.enabled && bat.hidden)
         assertEquals("raw-gz", bat.format)
         assertEquals(32, bat.minDriveGb)
@@ -92,10 +93,20 @@ class CatalogTest {
             assertTrue(it.filename, it.filename.matches(Regex("batocera-zen3-x86-64-v3-[\\d.]+-\\d{8}\\.img\\.gz")))
             assertEquals(null, it.checksumUrl)
         }
+        val rescue = labs.last()
+        assertEquals("iso", rescue.format)
+        assertEquals(4, rescue.minDriveGb)
+        assertTrue(rescue.installSteps.size >= 2)
+        assertTrue((rescue.warning + rescue.installSteps.joinToString()).none { it == '\u2014' })
+        rescue.images.forEach {
+            assertTrue(it.filename, it.filename.matches(Regex("systemrescue-\\d+\\.\\d+-amd64\\.iso")))
+            assertTrue(it.checksumUrl!!.endsWith(it.filename + ".sha256"))
+            assertEquals("13.03", it.build)
+        }
         // A labs entry can never replace a regular system.
-        assertTrue(io.github.ravenor907.handheldforge.Labs.parse(
+        assertEquals(listOf("systemrescue"), io.github.ravenor907.handheldforge.Labs.parse(
             repoFile("handheld_forge/labs.json").readText(), setOf("batocera"),
-        ).isEmpty())
+        ).map { it.id })
     }
 
     @Test

@@ -931,7 +931,7 @@ class MainWindow(QMainWindow):
             self.os_group.addButton(t)
             row.addWidget(t)
         lay.addLayout(row)
-        # Labs systems (Batocera): a full-width row each, tagged, once Labs is on.
+        # Labs systems (Batocera, SystemRescue): a full-width row each, tagged, once Labs is on.
         self.labs_box = QWidget()
         box = QVBoxLayout(self.labs_box)
         box.setContentsMargins(0, 0, 0, 0)

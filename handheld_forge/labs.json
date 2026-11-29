@@ -37,6 +37,33 @@
         "Put BIOS files in the bios folder. Main Menu > Game Settings > Missing BIOS Check lists what's missing.",
         "To go back to the handheld's own system, turn it off and remove the USB drive."
       ]
+    },
+    {
+      "id": "systemrescue",
+      "name": "SystemRescue",
+      "edition": "Memory and hardware tests",
+      "enabled": true,
+      "min_drive_gb": 4,
+      "public_key": null,
+      "images": [
+        {
+          "label": "SystemRescue ISO",
+          "iso_url": "https://fastly-cdn.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso",
+          "checksum_url": "https://www.system-rescue.org/releases/13.03/systemrescue-13.03-amd64.iso.sha256",
+          "signature_url": null,
+          "require_signature": false,
+          "latest_page": "https://www.system-rescue.org/Download/",
+          "latest_pattern": "systemrescue-(\\d+\\.\\d+)-amd64\\.iso"
+        }
+      ],
+      "write": "raw",
+      "warning": "Experimental. SystemRescue runs from this drive to test a computer's memory and hardware, so nothing gets installed. The drive is erased now.",
+      "install_steps": [
+        "Choose the USB drive in the boot menu.",
+        "To test the memory, pick the Memtest86+ entry in SystemRescue's boot menu and let it finish at least one pass. Any error it shows means faulty memory.",
+        "For disk health and a hardware list, start SystemRescue itself, then type smartctl -a /dev/nvme0 (or /dev/sda) for a disk, and lshw -short for the hardware.",
+        "To go back to the computer's own system, turn it off and remove the USB drive."
+      ]
     }
   ]
 }

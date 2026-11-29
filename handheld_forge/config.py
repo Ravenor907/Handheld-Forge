@@ -132,7 +132,7 @@ def load_catalog(path: Path = CATALOG_PATH) -> list[Distro]:
 
 
 def load_labs(path: Path = LABS_PATH) -> list[Distro]:
-    """Labs systems (Batocera): hidden until Labs is turned on. Empty if the file is missing."""
+    """Labs systems (Batocera, SystemRescue): hidden until Labs is turned on. Empty if the file is missing."""
     if not Path(path).is_file():
         return []
     return [replace(d, labs=True) for d in load_catalog(path) if d.enabled]
