@@ -160,12 +160,42 @@ def cmd_write(a: argparse.Namespace) -> int:
 
 
 def cmd_format(a: argparse.Namespace) -> int:
+    if a.file and not a.fat32:
+        print("A file can only be put on a FAT32 drive: add --fat32.", file=sys.stderr)
+        return 1
+    if a.name and not a.file:
+        print("--name is the name of a file on the drive: add --file.", file=sys.stderr)
+        return 1
+    if a.fat32:
+        return _format_fat32(a)
     from . import jobs
     drive = _drive(a.device)
     if drive is None or not _erase_ok(a, drive, "and leave one empty exFAT partition."):
         return 1
     jobs.format_drive(drive, _Bar(), _log)
     print("\nDone. One exFAT partition, ready on Windows, macOS, Linux and SteamOS.")
+    return 0
+
+
+def _format_fat32(a: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from . import jobs
+    drive = _drive(a.device)
+    if drive is None:
+        return 1
+    path = Path(a.file) if a.file else None
+    jobs.bios_files(drive, path, a.name)  # refuse before asking to erase
+    if not _erase_ok(a, drive, "and make one FAT32 partition of at most 32 GB."):
+        return 1
+    with SleepBlocker():
+        names, ejected = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
+    unplug = "It's safe to unplug." if ejected else "Eject it before you unplug it."
+    if not names:
+        print(f"\nDone. One empty FAT32 drive. {unplug}")
+        return 0
+    print(f"\nDone. On the drive: {', '.join(names)}. {unplug}")
+    print("A BIOS flash button needs the exact name the board's manual gives (e.g. MSI.ROM or GIGABYTE.bin).")
     return 0
 
 
@@ -264,26 +294,6 @@ def cmd_check_drive(a: argparse.Namespace) -> int:
     return 0 if at is None else 2
 
 
-def cmd_bios(a: argparse.Namespace) -> int:
-    from pathlib import Path
-
-    from . import jobs
-    if not _labs_on():
-        return 1
-    drive = _drive(a.device)
-    if drive is None:
-        return 1
-    path = Path(a.file)
-    jobs.bios_files(drive, path, a.name)  # refuse before asking to erase
-    if not _erase_ok(a, drive, "to make a BIOS update drive."):
-        return 1
-    with SleepBlocker():
-        names, _ejected = jobs.bios_drive(drive, path, a.name, _Bar(), _log, verify=settings.load().verify)
-    print(f"\nReady. On the drive: {', '.join(names)}")
-    print("A BIOS flash button needs the exact name the board's manual gives (e.g. MSI.ROM).")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -307,8 +317,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--device", required=True)
     s.add_argument("file")
     s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
-    s = sub.add_parser("format", help="erase the drive to one exFAT partition")
+    s = sub.add_parser("format", help="erase the drive to one exFAT or FAT32 partition")
     s.add_argument("--device", required=True)
+    s.add_argument("--fat32", action="store_true", help="FAT32, at most 32 GB, instead of exFAT")
+    s.add_argument("--file", help="with --fat32: put this file, or the files in a BIOS maker's zip, on it")
+    s.add_argument("--name", help="name on the drive for a single --file")
     s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
     s = sub.add_parser("ventoy", help="install Ventoy, list, add or remove images, pick one to start")
     s.add_argument("action", choices=["install", "list", "add", "boot-next", "remove"])
@@ -327,11 +340,6 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("check-drive", help="Labs: compare a drive with an image without writing")
     s.add_argument("--device", required=True)
     s.add_argument("file")
-    s = sub.add_parser("bios", help="Labs: make a BIOS update drive (erases it)")
-    s.add_argument("--device", required=True)
-    s.add_argument("file", help="the BIOS file, or the maker's zip")
-    s.add_argument("--name", help="name on the drive for a single file")
-    s.add_argument("--yes", action="store_true", help="skip the ERASE confirmation")
     s = sub.add_parser("update", help="update Handheld Forge to the latest version")
     s.add_argument("--force", action="store_true", help="reinstall even if already up to date")
     s.add_argument("--ask", action="store_true", help=argparse.SUPPRESS)
@@ -360,8 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return {"distros": cmd_distros, "drives": cmd_drives, "download": cmd_download,
                 "create": cmd_create, "write": cmd_write, "format": cmd_format, "ventoy": cmd_ventoy,
-                "labs": cmd_labs, "test-drive": cmd_test_drive, "check-drive": cmd_check_drive,
-                "bios": cmd_bios}[a.cmd](a)
+                "labs": cmd_labs, "test-drive": cmd_test_drive, "check-drive": cmd_check_drive}[a.cmd](a)
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         return 130

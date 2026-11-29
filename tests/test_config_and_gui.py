@@ -278,94 +278,177 @@ class GuiParityTests(unittest.TestCase):
         w.worker, w.thread = fw, FakeThread()
         w.on_finished(status, message)
 
-    def test_labs_bios_drive(self):
-        """Labs: BIOS drive. The card, the confirm screen, the name field and the done screen."""
+    def confirm_format(self, w):
+        w.format_tile.setChecked(True)
+        w._ask_confirm()
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+
+    def start_from_confirm(self, w):
+        runs = []
+        w.ack.setChecked(True)
+        with self.mock.patch.object(w, "_run", side_effect=lambda *a, **k: runs.append((a, k))):
+            w.erase_btn.click()
+        (job, _, drive, title), args = runs[0]
+        self.assertEqual((self.drive, "Formatting SanDisk Extreme"), (drive, title))
+        return job, args
+
+    def test_format_drive_offers_fat32_without_labs(self):
+        """The owner's bug: no FAT32 next to Format drive. Tiles, file row, name field, job."""
         import zipfile
         gui = self.gui
         w = gui.MainWindow()
         w.resize(620, 760)
         w.show()
-        w._set_labs(True)
-        w.labs_btn.click()
-        self.assertTrue(w.bios_card.isVisibleTo(w))
-        self.assertEqual("BIOS update drive", w.bios_card.title.text())
-        self.assertTrue(w.bios_btn.isEnabled())
-        self.shot(w, "b1-labs")
-
-        rom = Path(self.tmp.name) / "E7D25AMS.1A0"
-        rom.write_bytes(bytes(100_000))
-        pick = self.mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(rom), ""))
-        with pick:
-            w.bios_btn.click()
-        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        self.assertFalse(w.settings.labs)
+        self.assertEqual("Empty drive: exFAT or FAT32", w.format_tile.subtitle)
+        self.confirm_format(w)
         self.assertEqual("Erase this drive?", w.confirm_title.text())
-        self.assertIn("erased", w.confirm_text.text())
         self.assertEqual("SanDisk Extreme", w.confirm_tile.title)
-        self.assertTrue(w.bios_name_box.isVisibleTo(w))
-        self.assertEqual("E7D25AMS.1A0", w.bios_name.text())
-        self.assertEqual("Erase and make", w.erase_btn.text())
+        self.assertTrue(w.fat_exfat.isVisibleTo(w))
+        self.assertTrue(w.fat_fat32.isVisibleTo(w))
+        self.assertEqual(("exFAT", "Big files, most devices"), (w.fat_exfat.title, w.fat_exfat.subtitle))
+        self.assertEqual(("FAT32", "BIOS updates, older devices"),
+                         (w.fat_fat32.title, w.fat_fat32.subtitle))
+        self.assertTrue(w.fat_exfat.isChecked())
+        self.assertFalse(w.file_box.isVisibleTo(w))
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
         self.assertFalse(w.keep_card.isVisibleTo(w))
         self.assertFalse(w.sb_box.isVisibleTo(w))
+        self.assertFalse(w.confirm_warning.isVisibleTo(w))
+        self.assertIn("exFAT drive named USB DRIVE", w.confirm_text.text())
+        self.assertEqual("Erase and format", w.erase_btn.text())
         self.assertEqual(1, sum(lab.isVisibleTo(w) for lab in w.check_labels))  # nothing to download
-        w.bios_name.setText("MSI.ROM")
-        w.ack.setChecked(True)
-        self.shot(w, "b2-confirm")
-        runs = []
-        with self.mock.patch.object(w, "_run", side_effect=lambda *a, **k: runs.append((a, k))):
-            w.erase_btn.click()
-        (job, _, drive, _), args = runs[0]
-        self.assertEqual(("bios", self.drive, rom, "MSI.ROM"), (job, drive, args["path"], args["name"]))
-        w._leave_confirm()
-        self.assertIs(w.stack.currentWidget(), w.labs_page)  # back to where it was picked
+        self.shot(w, "b1-confirm-exfat")
+        self.assertEqual(("format", {}), self.start_from_confirm(w))
 
+        # FAT32 with no file.
+        w.fat_fat32.click()
+        self.assertTrue(w.file_box.isVisibleTo(w))
+        self.assertEqual("Choose file", w.choose_file_btn.text())
+        self.assertFalse(w.remove_file_btn.isVisibleTo(w))
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        self.assertIn("erased", w.confirm_text.text())
+        self.assertIn("one FAT32 partition of just under 32 GB at most", w.confirm_text.text())
+        self.assertIn("left unformatted", w.confirm_text.text())
+        self.assertIn("password", w.confirm_warning.text())
+        self.assertEqual("Erase and format", w.erase_btn.text())
+        self.shot(w, "b2-confirm-fat32")
+        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+
+        # A single file, through the file chooser, with its name field.
+        rom = Path(self.tmp.name) / "E7D25AMS.1A0"
+        rom.write_bytes(bytes(100_000))
+        with self.mock.patch.object(gui.QFileDialog, "getOpenFileName", return_value=(str(rom), "")):
+            w.choose_file_btn.click()
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        self.assertIn("E7D25AMS.1A0", w.file_what.text())
+        self.assertTrue(w.bios_name_box.isVisibleTo(w))
+        self.assertEqual("E7D25AMS.1A0", w.bios_name.text())
+        self.assertTrue(w.remove_file_btn.isVisibleTo(w))
+        w.bios_name.setText("MSI.ROM")
+        self.shot(w, "b3-confirm-file")
+        self.assertEqual(("fat32", {"path": rom, "name": "MSI.ROM"}), self.start_from_confirm(w))
+
+        # exFAT hides the file and does not use it.
+        w.fat_exfat.click()
+        self.assertFalse(w.file_box.isVisibleTo(w))
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        self.assertFalse(w.confirm_warning.isVisibleTo(w))
+        self.assertIn("USB DRIVE", w.confirm_text.text())
+        self.assertEqual(("format", {}), self.start_from_confirm(w))
+
+        # Remove file.
+        w.fat_fat32.click()
+        w.remove_file_btn.click()
+        self.assertEqual("", w.file_what.text())
+        self.assertFalse(w.remove_file_btn.isVisibleTo(w))
+        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+
+        # The maker's zip: its file names, no name field.
         zipped = Path(self.tmp.name) / "board.zip"
         with zipfile.ZipFile(zipped, "w") as z:
             z.writestr("x/GIGABYTE.bin", b"1" * 10)
-        w.set_bios_file(zipped)
-        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        w.set_fat_file(zipped)
         self.assertFalse(w.bios_name_box.isVisibleTo(w))
-        self.assertIn("GIGABYTE.bin", w.confirm_text.text())
-        w._leave_confirm()
+        self.assertIn("GIGABYTE.bin", w.file_what.text())
+        self.assertEqual(("fat32", {"path": zipped, "name": None}), self.start_from_confirm(w))
 
-        # A file that can't be used is said on the card, and nothing moves on.
+        # A file that can't be used is said right there, and nothing is picked.
         bad = Path(self.tmp.name) / "broken.zip"
         bad.write_bytes(b"PK\x03\x04 nothing else")
-        w.set_bios_file(bad)
-        self.assertIs(w.stack.currentWidget(), w.labs_page)
-        self.assertIn("damaged", w.bios_card.note.text())
-
-        self.finish(w, "bios", result=(["MSI.ROM"], False))
-        self.assertIn("Eject it", w.result_text.text())
-        self.assertNotIn("safe to unplug", w.result_text.text())
-        self.finish(w, "bios", result=(["MSI.ROM", "<b>x</b>.txt"], True))
-        self.assertEqual("The BIOS drive is ready", w.result_title.text())
-        self.assertIn("MSI.ROM, <b>x</b>.txt. It's safe to unplug.", w.result_text.text())
-        for shown in (w.result_text, w.bios_card.note):  # file names are never read as markup
+        w.set_fat_file(bad)
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
+        self.assertIn("damaged", w.file_error.text())
+        self.assertTrue(w.file_error.isVisibleTo(w))
+        self.assertEqual("", w.file_what.text())
+        self.assertEqual(("fat32", {"path": None, "name": None}), self.start_from_confirm(w))
+        for shown in (w.file_what, w.file_error, w.result_text):  # file names are never read as markup
             self.assertEqual(gui.Qt.PlainText, shown.textFormat())
-        self.assertIn("GIGABYTE.bin", w.result_after.text())
-        self.assertIn("manual", w.result_after.text())
-        self.assertEqual("Done", w.result_btn.text())
-        self.shot(w, "b3-done")
-        self.finish(w, "bios", status="error", message="This zip file is damaged. Download it again.")
-        self.assertEqual("The BIOS drive wasn't made", w.result_title.text())
 
-        # The ordinary confirm screen has no name field afterwards.
-        w._back_to_start()
-        w.format_tile.setChecked(True)
-        w._ask_confirm()
-        self.assertFalse(w.bios_name_box.isVisibleTo(w))
+        # Going back and asking again starts clean: exFAT, no file, no message.
         w._leave_confirm()
         self.assertIs(w.stack.currentWidget(), w.choose_page)
+        self.confirm_format(w)
+        self.assertTrue(w.fat_exfat.isChecked())
+        w.fat_fat32.click()
+        self.assertFalse(w.file_error.isVisibleTo(w))
+        self.assertEqual("", w.file_what.text())
+        w._leave_confirm()
 
-        # Turning Labs off takes the card, and an open BIOS confirm, away.
+        # Other confirm screens have none of it.
+        w.ventoy_tile.setChecked(True)
+        w._ask_confirm()
+        for part in (w.fat_exfat, w.fat_fat32, w.file_box, w.bios_name_box):
+            self.assertFalse(part.isVisibleTo(w))
+        w._leave_confirm()
+
+        # Done screens.
+        self.finish(w, "fat32", result=([], True), path=None)
+        self.assertEqual("Drive formatted", w.result_title.text())
+        self.assertIn("SanDisk Extreme is now one empty FAT32 drive.", w.result_text.text())
+        self.assertIn("It's safe to unplug.", w.result_text.text())
+        self.assertFalse(w.result_after.isVisibleTo(w))
+        self.finish(w, "fat32", result=([], False), path=None)
+        self.assertIn("Eject it", w.result_text.text())
+        self.assertNotIn("safe to unplug", w.result_text.text())
+        self.finish(w, "fat32", result=(["MSI.ROM"], False), path=rom)
+        self.assertIn("Eject it", w.result_text.text())
+        self.assertNotIn("safe to unplug", w.result_text.text())
+        self.finish(w, "fat32", result=(["MSI.ROM", "<b>x</b>.txt"], True), path=zipped)
+        self.assertEqual("Drive formatted", w.result_title.text())
+        self.assertIn("MSI.ROM, <b>x</b>.txt. It's safe to unplug.", w.result_text.text())
+        self.assertIn("GIGABYTE.bin", w.result_after.text())
+        self.assertIn("manual", w.result_after.text())
+        self.assertEqual("Make another", w.result_btn.text())
+        self.shot(w, "b4-done")
+        self.finish(w, "fat32", status="error", message="This zip file is damaged. Download it again.")
+        self.assertEqual("The drive wasn't finished", w.result_title.text())
+        self.assertIn("damaged", w.result_text.text())
+
+        # Labs has no BIOS card, and turning Labs off leaves a Format drive confirm alone.
+        w._set_labs(True)
         w._open_labs()
-        w.set_bios_file(rom)
+        titles = [c.title.text() for c in w.labs_page.findChildren(gui.Card)]
+        self.assertIn("Test a drive", titles)
+        self.assertIn("Check a drive", titles)
+        self.assertNotIn("BIOS update drive", titles)
+        self.assertFalse(hasattr(w, "bios_card"))
+        w._back_to_start()
+        self.confirm_format(w)
         w._set_labs(False)
-        self.assertIs(w.stack.currentWidget(), w.choose_page)
-        self.assertFalse(w.labs_btn.isVisibleTo(w))
-        self.assertFalse(w.bios_card.isVisibleTo(w))
+        self.assertIs(w.stack.currentWidget(), w.confirm_page)
         w.close()
         self.app.processEvents()
+
+    def test_the_fat32_worker_calls_the_job(self):
+        gui = self.gui
+        rom = Path(self.tmp.name) / "a.rom"
+        for path, name in ((None, None), (rom, "MSI.ROM")):
+            with self.mock.patch.object(gui.jobs, "bios_drive", return_value=([], True)) as job:
+                worker = gui.Worker(None, self.drive, "fat32", path=path, name=name)
+                self.assertEqual(([], True), worker._run_job())
+            self.assertEqual((self.drive, path, name), job.call_args.args[:3])
 
     def test_screens(self):
         from handheld_forge import drivetest, jobs

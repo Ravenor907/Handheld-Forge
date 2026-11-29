@@ -1,10 +1,10 @@
 """Everything the desktop app does to a drive besides making a system's boot drive: your own
 image file, Format drive, Ventoy (install, add images, starts on its own, remove) and the Labs
-tools (drive test, drive check, BIOS update drive). Same jobs, wording and checks as the Android app.
+tools (drive test, drive check). Same jobs, wording and checks as the Android app.
 
 Two ways in. Jobs that rewrite the whole drive (Ventoy install, your own file, the drive test,
-checking a drive, the BIOS drive, and Format when
-udisks can't) open it through udisks, which shows the
+checking a drive, Format as FAT32, and Format as
+exFAT when udisks can't) open it through udisks, which shows the
 desktop's password window once. Jobs on Ventoy's files mount its exFAT partition through udisks
 like a file manager does, with no password, and read each file back from the drive, not memory.
 """
@@ -713,17 +713,17 @@ def _bios_plan(files, sector: int, blocks: int) -> fat32.Plan:
     return fat32.plan(blocks * sector, sector, files, volume_id, disk_id, datetime.now())
 
 
-def bios_files(drive: Drive, path: Path, name: str | None = None):
-    """What would go on the BIOS drive: ((name, size) list, one opener per file). Refuses a file
-    that can't be used or doesn't fit, without touching the drive."""
-    files, sources = fat32.sources_for(path, name)
+def bios_files(drive: Drive, path: Path | None, name: str | None = None):
+    """What would go on the FAT32 drive: ((name, size) list, one opener per file), both empty with
+    no file. Refuses a file that can't be used or doesn't fit, without touching the drive."""
+    files, sources = ([], []) if path is None else fat32.sources_for(path, name)
     _bios_plan(files, 512, drive.size // 512)  # planned again with the drive's real sector size
     return files, sources
 
 
 def bios_drive(
     drive: Drive,
-    path: Path,
+    path: Path | None,
     name: str | None = None,
     stage: StageFn = _noop,
     log: LogFn = print,
@@ -732,9 +732,9 @@ def bios_drive(
     verify: bool = True,
     **open_kw,
 ) -> tuple[list[str], bool]:
-    """Labs: one FAT32 partition under 32 GB holding a BIOS file (under `name`) or everything in
-    the maker's zip, read back and ejected. Returns the names on the drive, and whether the eject
-    worked (only then is it safe to unplug)."""
+    """Format as FAT32: one partition under 32 GB, empty, or holding a file (under `name`) or
+    everything in a BIOS maker's zip, read back and ejected. Returns the names on the drive, and
+    whether the eject worked (only then is it safe to unplug)."""
     log_drive(drive, log)
     files, sources = bios_files(drive, path, name)
 

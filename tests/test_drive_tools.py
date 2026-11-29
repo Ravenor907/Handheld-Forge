@@ -10,11 +10,15 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from handheld_forge import drivetest, ventoy, ventoy_config
+from handheld_forge import cli, drivetest, fat32, jobs, rawwrite, settings, ventoy, ventoy_config
 from handheld_forge.blockdev import FileDisk
+from handheld_forge.drives import Drive
 from handheld_forge.exfat import format_volume, plain_format, upcase_table
 from handheld_forge.fat16 import Fat16
 from handheld_forge.imagekind import ImageKind, decoder
@@ -372,6 +376,148 @@ class CompareTests(Tmp):
         d.write(at // 512, bytes(sector))
         img = decoder(ImageKind.BZIP2, io.BytesIO(packed))
         self.assertEqual(at, drivetest.compare(img, d, log=lambda m: None))
+
+
+class Fat32Base(Tmp):
+    """Format drive as FAT32, on a sparse 300 MiB image, udisks faked."""
+
+    SIZE = 300 << 20
+
+    def setUp(self):
+        super().setUp()
+        self.drive = Drive("/dev/sdz", "sdz", self.SIZE, "Test Stick", ("sdz1",), True, "ok")
+        self.dev = self.dir / "device"
+        with open(self.dev, "wb") as f:  # sparse
+            f.truncate(self.SIZE)
+
+
+class Fat32EmptyJobTests(Fat32Base):
+    def make(self, cancel=None, stage=lambda *_: None):
+        from tests.test_jobs import FakeUD
+
+        self.ud = FakeUD(self.dir)
+        return jobs.bios_drive(self.drive, None, None, stage, lambda m: None, cancel, udisks=self.ud,
+                               opener=lambda block: os.open(self.dev, os.O_RDWR), recheck=False)
+
+    def test_no_file_gives_a_valid_empty_fat32_drive(self):
+        stages = []
+        names, ejected = self.make(stage=lambda s, d, t: stages.append(s))
+        self.assertEqual(([], True), (names, ejected))
+        self.assertTrue({"write", "check", "done"} <= set(stages))
+        self.assertIn(("poweroff", "/drive"), self.ud.calls)  # safe to unplug
+        with FileDisk(self.dev) as d:
+            self.assertEqual([], fat32.read_volume(d))
+            mbr = d.read(0, 1)
+            start, count = 2048, (299 << 20) // 512
+            self.assertEqual(b"\x00\xfe\xff\xff\x0c\xfe\xff\xff" + struct.pack("<II", start, count),
+                             mbr[446:462])
+            self.assertEqual(bytes(48), mbr[462:510])
+            self.assertEqual(b"\x55\xaa", mbr[510:512])
+            boot = d.read(start, 1)
+            self.assertEqual(b"\xeb\x58\x90MSDOS5.0", boot[:11])
+            fields = struct.unpack_from("<HBHBHHBHHHII", boot, 11)
+            # 299 MiB partition: 4096-byte clusters
+            self.assertEqual((512, 8, 32, 2, 0, 0, 0xF8, 0, 63, 255, start, count), fields)
+            fat_sectors = struct.unpack_from("<I", boot, 36)[0]
+            self.assertEqual((0, 0, 2, 1, 6), struct.unpack_from("<HHIHH", boot, 40))
+            self.assertEqual(b"BIOS       FAT32   ", boot[71:90])
+            self.assertEqual(b"\x55\xaa", boot[510:512])
+            self.assertEqual(boot, d.read(start + 6, 1))
+            info = d.read(start + 1, 1)
+            self.assertEqual((b"RRaA", b"rrAa"), (info[:4], info[484:488]))
+            spc = fields[1]
+            clusters = (count - 32 - 2 * fat_sectors) // spc
+            self.assertEqual((clusters - 1, 3), struct.unpack_from("<II", info, 488))  # only the root
+
+    def test_the_eject_that_failed_is_reported(self):
+        from tests.test_jobs import FakeUD
+
+        with mock.patch.object(FakeUD, "power_off", side_effect=jobs.UDisksError("busy")):
+            self.assertEqual(([], False), self.make())
+
+    def test_cancel_leaves_no_thread(self):
+        cancel = threading.Event()
+        before = set(threading.enumerate())
+        with self.assertRaises(rawwrite.Cancelled):
+            self.make(cancel=cancel, stage=lambda s, d, t: s == "write" and d and cancel.set())
+        self.assertEqual(set(), set(threading.enumerate()) - before)
+
+    def test_an_internal_drive_is_refused(self):
+        from tests.test_jobs import FakeUD
+
+        with self.assertRaises(rawwrite.RawWriteError):
+            jobs.bios_drive(self.drive, log=lambda m: None, udisks=FakeUD(self.dir, system=True),
+                            path=None, opener=lambda block: os.open(self.dev, os.O_RDWR), recheck=False)
+        self.assertEqual(0, os.stat(self.dev).st_blocks)
+
+
+class Fat32CliTests(Fat32Base):
+    """handheld-forge format --fat32 [--file F [--name N]]; no Labs needed."""
+
+    def run_cli(self, *args, result=([], True)):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.dir)}), \
+                mock.patch.object(cli, "list_drives", return_value=[self.drive]), \
+                mock.patch.object(jobs, "bios_drive", return_value=result) as fat, \
+                mock.patch.object(jobs, "format_drive") as exfat_job, \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertFalse(settings.load().labs)
+            code = cli.main(["format", "--device", "/dev/sdz", "--yes", *args])
+        return code, fat, exfat_job, out.getvalue() + err.getvalue()
+
+    def test_plain_format_is_still_exfat(self):
+        code, fat, exfat_job, _ = self.run_cli()
+        self.assertEqual(0, code)
+        exfat_job.assert_called_once()
+        fat.assert_not_called()
+
+    def test_fat32(self):
+        code, fat, exfat_job, out = self.run_cli("--fat32")
+        self.assertEqual(0, code)
+        exfat_job.assert_not_called()
+        self.assertEqual((self.drive, None, None), fat.call_args.args[:3])
+        self.assertIn("empty FAT32", out)
+        self.assertIn("safe to unplug", out)
+        self.assertNotIn("MSI.ROM", out)
+
+    def test_fat32_with_a_file(self):
+        src = self.dir / "b.rom"
+        src.write_bytes(b"x" * 100)
+        code, fat, exfat_job, out = self.run_cli("--fat32", "--file", str(src), "--name", "MSI.ROM",
+                                                 result=(["MSI.ROM"], False))
+        self.assertEqual(0, code)
+        exfat_job.assert_not_called()
+        self.assertEqual((self.drive, src, "MSI.ROM"), fat.call_args.args[:3])
+        self.assertIn("On the drive: MSI.ROM", out)
+        self.assertIn("MSI.ROM or GIGABYTE.bin", out)
+        self.assertNotIn("safe to unplug", out)
+        self.assertIn("Eject", out)
+
+    def test_a_file_without_fat32_is_refused(self):
+        src = self.dir / "b.rom"
+        src.write_bytes(b"x")
+        for args in (["--file", str(src)], ["--name", "MSI.ROM"], ["--fat32", "--name", "MSI.ROM"]):
+            with self.subTest(args=args):
+                code, fat, exfat_job, out = self.run_cli(*args)
+                self.assertEqual(1, code)
+                fat.assert_not_called()
+                exfat_job.assert_not_called()
+                self.assertIn("--fat32" if args[0] == "--file" else "--file", out)
+
+    def test_a_file_that_does_not_fit_is_refused_before_asking(self):
+        src = self.dir / "big.bin"
+        with open(src, "wb") as f:
+            f.truncate(self.SIZE)
+        with mock.patch.object(cli, "_erase_ok") as ask:
+            code, fat, _, out = self.run_cli("--fat32", "--file", str(src))
+        self.assertEqual(1, code)
+        ask.assert_not_called()
+        fat.assert_not_called()
+        self.assertIn("don't fit", out)
+
+    def test_the_bios_command_is_gone(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.main(["bios", "--device", "/dev/sdz", "x"])
 
 
 if __name__ == "__main__":
