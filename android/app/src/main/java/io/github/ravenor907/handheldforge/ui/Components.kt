@@ -26,11 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -101,7 +104,11 @@ fun Tile(
             Column {
                 Txt(title, TextStyle(color = Forge.Bone, fontSize = 17.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
                 Spacer(Modifier.height(4.dp))
-                Txt(subtitle, TextStyle(color = Forge.Ash, fontSize = if (subtitleLines > 1) 13.sp else 14.sp, lineHeight = 16.sp), maxLines = subtitleLines)
+                // Always the full number of lines, so tiles side by side keep their titles level.
+                BasicText(
+                    subtitle, style = TextStyle(color = Forge.Ash, fontSize = if (subtitleLines > 1) 13.sp else 14.sp, lineHeight = 16.sp),
+                    maxLines = subtitleLines, minLines = subtitleLines, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         if (tag.isNotEmpty()) {
@@ -159,9 +166,19 @@ fun MoltenButton(text: String, enabled: Boolean = true, danger: Boolean = false,
             .clickable(enabled = enabled, interactionSource = src, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Txt(
+        // One centred line: a label too wide for the button shrinks until it fits (down to 13 sp)
+        // instead of wrapping out of it. Nothing is drawn until the size is settled, so no flicker.
+        var size by remember(text) { mutableStateOf(19f) }
+        var settled by remember(text) { mutableStateOf(false) }
+        BasicText(
             text,
-            TextStyle(color = if (enabled) Forge.Ink else Forge.Ash.copy(alpha = 0.6f), fontSize = 19.sp, fontWeight = FontWeight.Bold),
+            Modifier.padding(horizontal = 10.dp).drawWithContent { if (settled) drawContent() },
+            style = TextStyle(
+                color = if (enabled) Forge.Ink else Forge.Ash.copy(alpha = 0.6f), fontSize = size.sp,
+                fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+            ),
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (it.hasVisualOverflow && size > 13f) size -= 1f else settled = true },
         )
     }
 }

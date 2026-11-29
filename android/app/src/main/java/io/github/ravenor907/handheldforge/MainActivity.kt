@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
         bootMenu = ForgeService.bootMenu(this)
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         val demo = if (debuggable) intent.getStringExtra("demo") else null
-        labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "done-test")
+        labs.value = Labs.isOn(this) || demo in setOf("labs", "confirm-labs", "labs-tools", "done-test", "crowded")
         if (demo != null) startDemo(demo, catalog) else Storage.cleanOnStart(this)
         setContent { App(catalog, demo) }
     }
@@ -271,7 +271,8 @@ class MainActivity : ComponentActivity() {
             "confirm" -> PhoneState(18, charging = false, online = true, unmetered = false, backgroundAllowed = false)
             else -> PhoneState(76, charging = true, online = true, unmetered = true, backgroundAllowed = true)
         }
-        if (demo == "storage") {
+        // "crowded": Labs on, a Ventoy drive and the downloads note all at once (the owner's S25, 2026-11-28).
+        if (demo == "storage" || demo == "crowded") {
             val dir = ForgeService.isoDir(this)
             val day = 24L * 60 * 60 * 1000
             val now = System.currentTimeMillis()
@@ -339,7 +340,7 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(
                 when (demo) {
                     "file" -> ForgeService.CUSTOM_ID
-                    "ventoy", "confirm-ventoy" -> ForgeService.VENTOY_ID
+                    "ventoy", "confirm-ventoy", "crowded" -> ForgeService.VENTOY_ID
                     "labs", "confirm-labs" -> "batocera"
                     else -> first
                 },
@@ -349,18 +350,18 @@ class MainActivity : ComponentActivity() {
         var confirming by rememberSaveable { mutableStateOf(demo == "confirm" || demo == "confirm-ventoy" || demo == "confirm-labs") }
         var hint by remember { mutableStateOf("") }
         val scope = rememberCoroutineScope()
-        var importing by rememberSaveable { mutableStateOf(demo == "import") }
+        var importing by rememberSaveable { mutableStateOf(demo == "import" || demo == "import-one") }
         var labsTools by rememberSaveable { mutableStateOf(demo == "labs-tools") }
         var secureBoot by rememberSaveable { mutableStateOf(true) }
         var picked by remember {
             mutableStateOf(
-                if (demo == "import") {
-                    listOf(
+                when (demo) {
+                    "import" -> listOf(
                         Picked("d1", "Nobara-44-Steam-Handheld-2026-10-13.iso", 9_300_000_000, ImageKind.ISO_HYBRID),
                         Picked("d2", "steamdeck-repair-latest.img.bz2", 2_800_000_000, ImageKind.BZIP2),
                     )
-                } else {
-                    emptyList()
+                    "import-one" -> listOf(Picked("d1", "cachyos-handheld-linux-260628.iso", 2_700_000_000, ImageKind.ISO_HYBRID))
+                    else -> emptyList()
                 },
             )
         }
@@ -650,74 +651,79 @@ class MainActivity : ComponentActivity() {
         onStick: (Stick) -> Unit,
         onCreate: () -> Unit,
     ) {
-        Txt("Pick a system and a USB drive.", Forge.title)
         val fileChosen = distroId == ForgeService.CUSTOM_ID && pickedName != null
-        Gap(18)
-        Row(horizontalArrangement = RowGap) {
-            catalog.filter { !it.hidden }.forEach { d ->
+        // Everything above the main button scrolls as one, so with Labs on, a Ventoy drive and the
+        // downloads note all showing, the button stays on screen and nothing gets squeezed.
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Txt("Pick a system and a USB drive.", Forge.title)
+            Gap(18)
+            Row(horizontalArrangement = RowGap) {
+                catalog.filter { !it.hidden }.forEach { d ->
+                    Tile(
+                        d.name, d.edition, selected = d.id == distroId, enabled = d.enabled,
+                        tag = if (d.enabled) "" else "Soon", subtitleLines = 2, modifier = Modifier.weight(1f),
+                    ) { onDistro(d.id) }
+                }
+            }
+            // Experimental systems, once unlocked: a full-width row each, tagged so they read as such.
+            catalog.filter { it.hidden }.forEach { d ->
+                Gap(10)
                 Tile(
                     d.name, d.edition, selected = d.id == distroId, enabled = d.enabled,
-                    tag = if (d.enabled) "" else "Soon", subtitleLines = 2, modifier = Modifier.weight(1f),
+                    tag = "Labs", modifier = Modifier.fillMaxWidth(),
                 ) { onDistro(d.id) }
             }
-        }
-        // Experimental systems, once unlocked: a full-width row each, tagged so they read as such.
-        catalog.filter { it.hidden }.forEach { d ->
             Gap(10)
+            // Anything else: an ISO or disk image already on the phone, for systems not listed here yet.
             Tile(
-                d.name, d.edition, selected = d.id == distroId, enabled = d.enabled,
-                tag = "Labs", modifier = Modifier.fillMaxWidth(),
-            ) { onDistro(d.id) }
-        }
-        Gap(10)
-        // Anything else: an ISO or disk image already on the phone, for systems not listed here yet.
-        Tile(
-            pickedName ?: "Your own file",
-            if (pickedName == null) "Pick an ISO or disk image on this phone"
-            else listOfNotNull(pickedKind.label, if (pickedSize > 0) gb(pickedSize) else null).joinToString(", "),
-            selected = fileChosen, tag = if (fileChosen) "Change" else "", modifier = Modifier.fillMaxWidth(),
-        ) { if (fileChosen || pickedName == null) onPickFile() else onDistro(ForgeService.CUSTOM_ID) }
-        Gap(10)
-        Row(horizontalArrangement = RowGap) {
-            Tile(VENTOY.name, "Multi-boot: many images, one drive", selected = distroId == VENTOY.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
-                onDistro(VENTOY.id)
-            }
-            Tile(FORMAT.name, "Empty exFAT drive for files", selected = distroId == FORMAT.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
-                onDistro(FORMAT.id)
-            }
-        }
-        Gap(14)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = RowGap) {
-            if (list.isEmpty()) {
-                EmptySlot("Plug in a USB drive of 16 GB or more with a USB-C adapter")
-            }
-            list.forEach { s ->
-                val sub = when {
-                    !s.hasPermission -> "Tap to allow access"
-                    s.sizeBytes != null -> gb(s.sizeBytes) + if (s.ventoy) ", has Ventoy" else ""
-                    else -> "Reading size"
+                pickedName ?: "Your own file",
+                if (pickedName == null) "Pick an ISO or disk image on this phone"
+                else listOfNotNull(pickedKind.label, if (pickedSize > 0) gb(pickedSize) else null).joinToString(", "),
+                selected = fileChosen, tag = if (fileChosen) "Change" else "", modifier = Modifier.fillMaxWidth(),
+            ) { if (fileChosen || pickedName == null) onPickFile() else onDistro(ForgeService.CUSTOM_ID) }
+            Gap(10)
+            Row(horizontalArrangement = RowGap) {
+                Tile(VENTOY.name, "Multi-boot: many images, one drive", selected = distroId == VENTOY.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
+                    onDistro(VENTOY.id)
                 }
-                Tile(s.label, sub, selected = s.key == stickKey, usb = true, modifier = Modifier.fillMaxWidth()) { onStick(s) }
+                Tile(FORMAT.name, "Empty exFAT drive for files", selected = distroId == FORMAT.id, subtitleLines = 2, modifier = Modifier.weight(1f)) {
+                    onDistro(FORMAT.id)
+                }
             }
-        }
-        // A Ventoy drive can take more images without being erased.
-        list.firstOrNull { it.key == stickKey && it.ventoy }?.let {
+            Gap(14)
+            Column(verticalArrangement = RowGap) {
+                if (list.isEmpty()) {
+                    EmptySlot("Plug in a USB drive of 16 GB or more with a USB-C adapter")
+                }
+                list.forEach { s ->
+                    val sub = when {
+                        !s.hasPermission -> "Tap to allow access"
+                        s.sizeBytes != null -> gb(s.sizeBytes) + if (s.ventoy) ", has Ventoy" else ""
+                        else -> "Reading size"
+                    }
+                    Tile(s.label, sub, selected = s.key == stickKey, usb = true, modifier = Modifier.fillMaxWidth()) { onStick(s) }
+                }
+            }
+            // A Ventoy drive can take more images without being erased.
+            list.firstOrNull { it.key == stickKey && it.ventoy }?.let {
+                Gap(10)
+                Row(
+                    Modifier.fillMaxWidth().background(Forge.Iron, RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Txt("This drive has Ventoy. Add OS images to it without erasing anything.", Forge.hint, Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
+                    QuietButton("Add images", onClick = onAddToVentoy)
+                }
+            }
+            StorageLine(catalog)
             Gap(10)
-            Row(
-                Modifier.fillMaxWidth().background(Forge.Iron, RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Txt("This drive has Ventoy. Add OS images to it without erasing anything.", Forge.hint, Modifier.weight(1f))
-                Spacer(Modifier.width(10.dp))
-                QuietButton("Add images", onClick = onAddToVentoy)
+            if (hint.isNotEmpty()) {
+                Txt(hint, Forge.hint.copy(color = Forge.Danger))
+                Gap(10)
             }
         }
-        StorageLine(catalog)
         Gap(10)
-        if (hint.isNotEmpty()) {
-            Txt(hint, Forge.hint.copy(color = Forge.Danger))
-            Gap(10)
-        }
         val isTool = TOOLS.any { it.id == distroId }
         val ready = ((fileChosen && pickedKind.writable) || isTool || catalog.any { it.id == distroId && it.enabled }) &&
             list.any { it.key == stickKey }

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Layout check on a phone emulator, run at three screen setups: S25 default (1080x2340, density 450),
+# the owner's S25 as set (1440x3120, density 680, font 0.9; read 2026-11-28) and that with a large
+# font (1.3). Opens the crowded demo screens and fails if a main button is off the screen, a button
+# label wraps onto two lines, or tiles side by side don't keep their titles level.
+# Regression scenarios from the owner's S25, 2026-11-28: with Labs on, a Ventoy drive and the
+# downloads note showing, "Install Ventoy" was pushed off the screen; "Copy to drive" wrapped
+# and spilled out of its button; CachyOS's title sat lower than its neighbours'.
+#
+# Usage: android/ci/layout-check.sh <emulator serial> <app-debug.apk>
+set -u
+S=${1:?emulator serial}
+APK=${2:?path to app-debug.apk}
+PKG=io.github.ravenor907.handheldforge
+CHECK=$(dirname "$0")/layout_check.py
+adb -s "$S" install -r "$APK" >/dev/null || exit 1
+fail=0
+for profile in "1080x2340 450 1.0" "1440x3120 680 0.9" "1440x3120 680 1.3"; do
+set -- $profile
+adb -s "$S" shell wm size "$1"
+adb -s "$S" shell wm density "$2"
+adb -s "$S" shell settings put system font_scale "$3"
+echo "Screen $1, density $2, font $3"
+# demo:main button label
+for pair in "crowded:Install Ventoy" "labs:Create boot drive" "storage:Create boot drive" "choose:Create boot drive" \
+            "ventoy:Install Ventoy" "file:Write to drive" "import-one:Copy to drive" "import:Copy 2 to drive"; do
+  demo=${pair%%:*}
+  label=${pair#*:}
+  adb -s "$S" shell am force-stop $PKG
+  adb -s "$S" shell am start -W -n $PKG/.MainActivity --es demo "$demo" >/dev/null
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    adb -s "$S" shell uiautomator dump /sdcard/hf-ui.xml >/dev/null 2>&1
+    adb -s "$S" shell cat /sdcard/hf-ui.xml > /tmp/hf-ui.xml
+    grep -q "text=\"$label\"" /tmp/hf-ui.xml && break
+    sleep 1
+  done
+  size=$1
+  dens=$2
+  python3 -I "$CHECK" /tmp/hf-ui.xml "$demo" "$label" "$size" "$dens" || fail=1
+done
+done
+adb -s "$S" shell wm size reset
+adb -s "$S" shell wm density reset
+adb -s "$S" shell settings put system font_scale 1.0
+rm -f /tmp/hf-ui.xml
+adb -s "$S" shell am force-stop $PKG
+[ $fail = 0 ] && echo "Layout check: all screens pass" || echo "Layout check: FAILED"
+exit $fail
